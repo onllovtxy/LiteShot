@@ -409,19 +409,21 @@ fn full_overlap_error(
     overlap: usize,
     sw: usize,
 ) -> f32 {
-    let sample_rows = 32usize.min(overlap);
-    let mut total = 0f32;
-    let mut worst = 0f32;
+    let sample_rows = 32usize.min(overlap).max(1);
+    let mut errors = Vec::with_capacity(sample_rows);
     for i in 0..sample_rows {
         let off = (i * (overlap - 1)) / sample_rows.saturating_sub(1).max(1);
-        let e = row_mad(prev, py + off, next, ny + off, sw);
-        total += e;
-        if e > worst {
-            worst = e;
-        }
+        errors.push(row_mad(prev, py + off, next, ny + off, sw));
     }
-    let mean = total / sample_rows.max(1) as f32;
-    mean * 0.75 + worst * 0.25
+    errors.sort_by(|a, b| a.total_cmp(b));
+    // Ignore a small fraction of outlier rows from text antialiasing, blinking carets, or
+    // subpixel DPI-scaling edges. A single sharp text row used to outweigh the 31 clean rows
+    // and falsely reject an otherwise exact scroll overlap.
+    let trim = (sample_rows / 8).min(sample_rows.saturating_sub(1));
+    let keep = (sample_rows - trim).max(1);
+    let trimmed_mean = errors[..keep].iter().sum::<f32>() / keep as f32;
+    let p80 = errors[(sample_rows * 4 / 5).min(sample_rows - 1)];
+    trimmed_mean * 0.7 + p80 * 0.3
 }
 
 #[cfg(test)]
@@ -508,5 +510,23 @@ mod tests {
             other => panic!("unexpected outcome: {other:?}"),
         }
         assert!((st.height as i32 - 372).abs() <= 2);
+    }
+    #[test]
+    fn tolerates_antialiasing_outlier_rows_in_verification() {
+        let mut prev = vec![128u8; 160 * 64];
+        let mut next = vec![128u8; 160 * 64];
+        // Build a vertical gradient shifted by 24 rows.
+        for y in 0..64usize {
+            for x in 0..160usize {
+                prev[y * 160 + x] = ((y * 3 + x / 7) % 251) as u8;
+                next[y * 160 + x] = (((y + 24) * 3 + x / 7) % 251) as u8;
+            }
+        }
+        // Simulate one sharp antialiasing/blinking outlier row inside the overlap.
+        for x in 0..160usize {
+            next[12 * 160 + x] = 255 - next[12 * 160 + x];
+        }
+        let err = full_overlap_error(&prev, 24, &next, 0, 40, 160);
+        assert!(err < 8.5, "robust overlap error too high: {err}");
     }
 }

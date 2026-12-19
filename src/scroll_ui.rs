@@ -6,13 +6,13 @@ use crate::d2d::{
 use crate::events::{post_event, AppEvent, WM_APP_SCROLL_UPDATE};
 use crate::icon::VecIcon;
 use crate::image_buf::{capture_rect, virtual_screen_rect, ImageBuf, ScreenRect};
-use crate::log_info;
 use crate::stitch::{StitchOutcome, StitchState};
 use crate::theme::Palette;
 use crate::win_util::{
-    dpi_scale_for_window, enable_rounded_corners, exclude_from_capture,
+    dpi_scale_for_window, enable_rounded_corners, exclude_from_capture, focus_window_at,
     register_window_class_default, send_wheel_scroll,
 };
+use crate::{log_info, log_warn};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -106,6 +106,10 @@ pub fn start_scroll_session(
         rect.w,
         rect.h
     );
+    // Return input focus to the app underneath the selection. Otherwise physical wheel
+    // gestures and injected wheel events may be delivered to LiteShot's hidden host window.
+    let focus_ok = focus_window_at(rect.x + rect.w / 2, rect.y + rect.h / 2);
+    log_info!("scroll input target focused={focus_ok}");
     let shared = Arc::new(Mutex::new(SharedScroll {
         stitch: StitchState::new(first),
         auto_mode,
@@ -251,107 +255,181 @@ pub fn start_scroll_session(
 
     // Background capture & stitching worker thread.
     let bar_hwnd_raw = bar_hwnd.0 as isize;
-    let step_notches = cfg.auto_scroll_step.max(1);
+    let configured_step = cfg.auto_scroll_step.max(1);
+    let step_notches = safe_auto_scroll_step(configured_step, rect.h);
     let interval = Duration::from_millis(cfg.auto_scroll_interval_ms.clamp(120, 1500));
+    let initial_auto_mode = auto_mode;
+    log_info!(
+        "scroll worker config auto_step={configured_step} effective_step={step_notches} interval_ms={}",
+        interval.as_millis()
+    );
 
     thread::spawn(move || {
         let mut stale_count = 0u32;
-        let mut last_auto_scroll = Instant::now() - interval;
+        let mut no_match_count = 0u32;
+        let mut last_auto_mode = initial_auto_mode;
+        let mut was_paused = false;
+        let mut last_capture_error: Option<Instant> = None;
+        let settle = Duration::from_millis(((interval.as_millis() as u64 * 4) / 5).clamp(150, 400));
         // Brief settle so overlay closes cleanly before first auto-scroll tick.
-        thread::sleep(Duration::from_millis(160));
+        thread::sleep(Duration::from_millis(140));
+        let mut last_auto_scroll = Instant::now() - interval;
 
         while !stop_flag.load(Ordering::Relaxed) {
-            let (auto_mode, paused) = if let Ok(g) = shared.lock() {
+            let (auto_mode_now, paused) = if let Ok(g) = shared.lock() {
                 (g.auto_mode, g.paused)
             } else {
                 break;
             };
 
+            if auto_mode_now != last_auto_mode {
+                last_auto_mode = auto_mode_now;
+                stale_count = 0;
+                no_match_count = 0;
+                was_paused = false;
+                last_auto_scroll = Instant::now() - interval;
+            }
             if paused {
-                thread::sleep(Duration::from_millis(80));
+                was_paused = true;
+                thread::sleep(Duration::from_millis(60));
                 continue;
             }
+            if was_paused {
+                was_paused = false;
+                stale_count = 0;
+                no_match_count = 0;
+                last_auto_scroll = Instant::now() - interval;
+            }
 
-            if auto_mode && last_auto_scroll.elapsed() >= interval {
+            if auto_mode_now {
+                let elapsed = last_auto_scroll.elapsed();
+                if elapsed < interval {
+                    // Never busy-loop captures while waiting for the next wheel tick: repeated
+                    // unchanged frames used to trigger a false "reached bottom" pause.
+                    let wait = (interval - elapsed).min(Duration::from_millis(50));
+                    thread::sleep(wait);
+                    continue;
+                }
                 let cx = rect.x + rect.w / 2;
                 let cy = rect.y + rect.h / 2;
                 send_wheel_scroll(cx, cy, step_notches);
                 last_auto_scroll = Instant::now();
-                // Allow browser/app smooth scroll animation to settle.
-                thread::sleep(Duration::from_millis(150));
-            } else if !auto_mode {
-                thread::sleep(Duration::from_millis(110));
+                // Allow browser/app smooth scroll animation to settle before capturing.
+                thread::sleep(settle);
+            } else {
+                thread::sleep(Duration::from_millis(90));
             }
 
             if stop_flag.load(Ordering::Relaxed) {
                 break;
             }
 
-            if let Ok(frame) = capture_rect(rect) {
-                let mut notify = false;
-                if let Ok(mut g) = shared.lock() {
-                    let outcome = g.stitch.push_frame(frame);
-                    match outcome {
-                        StitchOutcome::Appended(_) => {
-                            stale_count = 0;
-                            g.dirty_preview = true;
-                            g.stopped_bottom = false;
-                            g.status_text = format!(
-                                "{} · {} 帧",
-                                if g.auto_mode {
-                                    "自动滚动中"
-                                } else {
-                                    "手动监听中"
-                                },
-                                g.stitch.frame_count
-                            );
-                            notify = true;
-                        }
-                        StitchOutcome::Unchanged => {
-                            if g.auto_mode {
-                                stale_count += 1;
-                                if stale_count >= 4 {
-                                    g.paused = true;
-                                    g.stopped_bottom = true;
-                                    g.status_text = "已到底部".to_string();
-                                    notify = true;
-                                }
-                            }
-                        }
-                        StitchOutcome::LimitReached => {
-                            g.paused = true;
-                            g.limit_reached = true;
-                            g.status_text = "已达最大高度".to_string();
-                            notify = true;
-                        }
-                        StitchOutcome::NoMatch => {
-                            if g.auto_mode {
-                                stale_count += 1;
-                                if stale_count >= 5 {
-                                    g.paused = true;
-                                    g.status_text = "画面跳变，已暂停".to_string();
-                                    notify = true;
-                                }
-                            }
-                        }
-                        StitchOutcome::Initialized => {}
+            let frame = match capture_rect(rect) {
+                Ok(frame) => frame,
+                Err(err) => {
+                    let should_log = last_capture_error
+                        .map(|t| t.elapsed() >= Duration::from_secs(2))
+                        .unwrap_or(true);
+                    if should_log {
+                        log_warn!("scroll capture failed: {err}");
+                        last_capture_error = Some(Instant::now());
                     }
+                    thread::sleep(Duration::from_millis(50));
+                    continue;
                 }
-                if notify {
-                    unsafe {
-                        let _ = PostMessageW(
-                            Some(HWND(bar_hwnd_raw as *mut _)),
-                            WM_APP_SCROLL_UPDATE,
-                            WPARAM(0),
-                            LPARAM(0),
+            };
+
+            let mut notify = false;
+            let mut appended_log: Option<(u32, u32, u32)> = None;
+            let mut pause_log: Option<&'static str> = None;
+            if let Ok(mut g) = shared.lock() {
+                let outcome = g.stitch.push_frame(frame);
+                match outcome {
+                    StitchOutcome::Appended(dy) => {
+                        stale_count = 0;
+                        no_match_count = 0;
+                        g.dirty_preview = true;
+                        g.stopped_bottom = false;
+                        g.status_text = format!(
+                            "{} · {} 帧",
+                            if g.auto_mode {
+                                "自动滚动中"
+                            } else {
+                                "手动监听中"
+                            },
+                            g.stitch.frame_count
                         );
+                        appended_log = Some((dy, g.stitch.height, g.stitch.frame_count));
+                        notify = true;
                     }
+                    StitchOutcome::Unchanged => {
+                        if g.auto_mode {
+                            stale_count += 1;
+                            no_match_count = 0;
+                            if stale_count >= 4 {
+                                g.paused = true;
+                                g.stopped_bottom = true;
+                                g.status_text = "已到底部".to_string();
+                                notify = true;
+                                pause_log = Some("reached bottom");
+                            }
+                        }
+                    }
+                    StitchOutcome::LimitReached => {
+                        g.paused = true;
+                        g.limit_reached = true;
+                        g.status_text = "已达最大高度".to_string();
+                        notify = true;
+                        pause_log = Some("maximum height reached");
+                    }
+                    StitchOutcome::NoMatch => {
+                        if g.auto_mode {
+                            no_match_count += 1;
+                            stale_count = 0;
+                            if no_match_count >= 3 {
+                                g.paused = true;
+                                g.status_text = "页面变化无法拼接，已暂停".to_string();
+                                notify = true;
+                                pause_log = Some("frames did not overlap");
+                            }
+                        }
+                    }
+                    StitchOutcome::Initialized => {}
+                }
+            }
+            if let Some((dy, total_h, frames)) = appended_log {
+                log_info!("scroll appended dy={dy} total_h={total_h} frames={frames}");
+            }
+            if let Some(reason) = pause_log {
+                let (total_h, frames) = shared
+                    .lock()
+                    .map(|g| (g.stitch.height, g.stitch.frame_count))
+                    .unwrap_or((0, 0));
+                log_info!("scroll auto paused reason={reason} total_h={total_h} frames={frames}");
+            }
+            if notify {
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(bar_hwnd_raw as *mut _)),
+                        WM_APP_SCROLL_UPDATE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
                 }
             }
         }
     });
 
     Ok(())
+}
+
+/// Windows reports wheel movement in whole notches; a browser/app typically scrolls about
+/// 80-120 px per notch. Cap automatic steps against the capture height so consecutive frames
+/// retain enough overlap for the stitcher even when the configured step is large.
+fn safe_auto_scroll_step(configured: i32, region_h: i32) -> i32 {
+    let configured = configured.max(1);
+    let safe = ((region_h.max(1) as f32 * 0.50) / 90.0).floor() as i32;
+    configured.min(safe.max(1))
 }
 
 pub fn close_scroll_session() {
@@ -887,5 +965,19 @@ extern "system" fn preview_wnd_proc(
         }
         WM_DESTROY => LRESULT(0),
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::safe_auto_scroll_step;
+
+    #[test]
+    fn auto_scroll_step_respects_region_overlap() {
+        assert_eq!(safe_auto_scroll_step(4, 347), 1);
+        assert_eq!(safe_auto_scroll_step(4, 500), 2);
+        assert_eq!(safe_auto_scroll_step(4, 760), 4);
+        assert_eq!(safe_auto_scroll_step(0, 760), 1);
+        assert_eq!(safe_auto_scroll_step(4, 1), 1);
     }
 }

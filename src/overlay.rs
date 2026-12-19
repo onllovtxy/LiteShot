@@ -9,7 +9,8 @@ use crate::icon::VecIcon;
 use crate::image_buf::{capture_virtual_screen, copy_text_to_clipboard, ImageBuf, ScreenRect};
 use crate::theme::{Palette, Rgba};
 use crate::win_util::{
-    collect_window_rects, cursor_screen_pos, dpi_scale_for_window, register_window_class,
+    collect_window_rects, cursor_screen_pos, dpi_scale_for_window, external_foreground_window,
+    register_window_class,
 };
 use std::cell::RefCell;
 use windows::core::w;
@@ -111,6 +112,7 @@ enum DragKind {
 
 struct OverlayState {
     hwnd: HWND,
+    previous_foreground: Option<HWND>,
     mode: CaptureMode,
     cfg: AppConfig,
     palette: Palette,
@@ -141,6 +143,8 @@ thread_local! {
 }
 
 pub fn start_overlay(cfg: AppConfig, mode: CaptureMode) -> Result<(), String> {
+    // Remember which app the user came from so closing the overlay hands input focus back.
+    let previous_foreground = external_foreground_window();
     // Capture desktop before creating overlay window so overlay never appears in shot.
     let (screen_img, vrect) = capture_virtual_screen()?;
     let window_rects = collect_window_rects(vrect);
@@ -186,6 +190,7 @@ pub fn start_overlay(cfg: AppConfig, mode: CaptureMode) -> Result<(), String> {
     OVERLAY.with(|slot| {
         *slot.borrow_mut() = Some(OverlayState {
             hwnd,
+            previous_foreground,
             mode,
             cfg,
             palette,
@@ -230,10 +235,15 @@ pub fn start_overlay(cfg: AppConfig, mode: CaptureMode) -> Result<(), String> {
 }
 
 pub fn close_overlay() {
-    let hwnd = OVERLAY.with(|slot| slot.borrow_mut().take().map(|s| s.hwnd));
-    if let Some(h) = hwnd {
+    let state = OVERLAY.with(|slot| slot.borrow_mut().take());
+    if let Some(st) = state {
         unsafe {
-            let _ = DestroyWindow(h);
+            // Our overlay is still foreground here, so Windows permits handing activation back
+            // to the app the user was using before the capture started.
+            if let Some(prev) = st.previous_foreground {
+                let _ = SetForegroundWindow(prev);
+            }
+            let _ = DestroyWindow(st.hwnd);
         }
     }
 }

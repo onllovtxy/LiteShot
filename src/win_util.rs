@@ -15,7 +15,7 @@ use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
     HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_SZ,
 };
-use windows::Win32::System::Threading::GetCurrentProcess;
+use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -30,10 +30,11 @@ use windows::Win32::UI::Shell::{
     NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetCursorPos, GetWindowLongW, GetWindowRect, IsIconic, IsWindowVisible,
-    LoadCursorW, RegisterClassExW, SetCursorPos, SetWindowDisplayAffinity, CS_HREDRAW, CS_VREDRAW,
-    GWL_EXSTYLE, HICON, IDC_ARROW, SW_SHOWNORMAL, WDA_EXCLUDEFROMCAPTURE, WNDCLASSEXW, WNDPROC,
-    WS_EX_TOOLWINDOW,
+    EnumWindows, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowLongW, GetWindowRect,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, LoadCursorW, RegisterClassExW,
+    SetCursorPos, SetForegroundWindow, SetWindowDisplayAffinity, WindowFromPoint, CS_HREDRAW,
+    CS_VREDRAW, GA_ROOT, GWL_EXSTYLE, HICON, IDC_ARROW, SW_SHOWNORMAL, WDA_EXCLUDEFROMCAPTURE,
+    WNDCLASSEXW, WNDPROC, WS_EX_TOOLWINDOW,
 };
 
 const HOTKEY_ID_BASE: i32 = 1001;
@@ -210,6 +211,43 @@ pub fn cursor_screen_pos() -> (i32, i32) {
     (pt.x, pt.y)
 }
 
+/// Returns the current foreground window when it belongs to another process.
+/// Used to restore focus after our transient capture overlay closes.
+pub fn external_foreground_window() -> Option<HWND> {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.0.is_null() {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        (pid != 0 && pid != GetCurrentProcessId()).then_some(hwnd)
+    }
+}
+
+/// Activates the top-level window under a screen point (skipping our own windows).
+/// Long-screenshot scrolling needs this target to own keyboard/mouse focus so that
+/// physical wheel gestures and injected wheel messages reach the selected app.
+pub fn focus_window_at(screen_x: i32, screen_y: i32) -> bool {
+    unsafe {
+        let child = WindowFromPoint(POINT {
+            x: screen_x,
+            y: screen_y,
+        });
+        if child.0.is_null() {
+            return false;
+        }
+        let root = GetAncestor(child, GA_ROOT);
+        let target = if root.0.is_null() { child } else { root };
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(target, Some(&mut pid));
+        if pid == 0 || pid == GetCurrentProcessId() {
+            return false;
+        }
+        SetForegroundWindow(target).as_bool()
+    }
+}
+
 pub fn send_wheel_scroll(screen_x: i32, screen_y: i32, notches: i32) {
     unsafe {
         let _ = SetCursorPos(screen_x, screen_y);
@@ -227,7 +265,10 @@ pub fn send_wheel_scroll(screen_x: i32, screen_y: i32, notches: i32) {
                 },
             },
         };
-        let _ = SendInput(&[input], size_of::<INPUT>() as i32);
+        let sent = SendInput(&[input], size_of::<INPUT>() as i32);
+        if sent == 0 {
+            crate::log_warn!("SendInput wheel failed at ({screen_x},{screen_y}) notches={notches}");
+        }
     }
 }
 
