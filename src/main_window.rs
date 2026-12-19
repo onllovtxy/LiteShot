@@ -24,6 +24,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    VK_SNAPSHOT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, GetClientRect,
@@ -31,8 +32,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EN_CHANGE, ES_AUTOHSCROLL, ES_PASSWORD, HMENU, ICON_BIG, ICON_SMALL, MF_STRING, MINMAXINFO,
     SW_HIDE, SW_RESTORE, SW_SHOW, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, WM_CLOSE,
     WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETFONT, WM_SIZE, WM_SYSKEYDOWN,
-    WS_CHILD,
+    WM_KEYUP, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETFONT, WM_SIZE,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WS_CHILD,
     WS_EX_WINDOWEDGE, WS_OVERLAPPEDWINDOW,
 };
 
@@ -608,7 +609,7 @@ fn paint_settings(
     let c2 = FRect::new(cx + pad, y, inner_w, c2_h);
     fill_round_rect(rt, c2, p.radius_lg * sc, p.bg_container);
     stroke_round_rect(rt, c2, p.radius_lg * sc, p.border_secondary, 1.0);
-    draw_text(&s.d2d, rt, "全局快捷键（点击录制 · Backspace 清空 · Esc 取消）", FRect::new(c2.x + 18.0 * sc, c2.y + 12.0 * sc, inner_w - 130.0 * sc, 22.0 * sc), 13.5 * sc, FontWeight::SemiBold, p.text, Align::Left, false);
+    draw_text(&s.d2d, rt, "全局快捷键（点击录制 · 支持 PrtSc · Backspace 清空 · Esc 取消）", FRect::new(c2.x + 18.0 * sc, c2.y + 12.0 * sc, inner_w - 130.0 * sc, 22.0 * sc), 13.5 * sc, FontWeight::SemiBold, p.text, Align::Left, false);
     let reset_r = FRect::new(c2.x + c2.w - 94.0 * sc, c2.y + 10.0 * sc, 76.0 * sc, 24.0 * sc);
     draw_button(&s.d2d, rt, &p, reset_r, "恢复默认", None, BtnKind::Ghost, s.hovered == Some(HitId::ResetHotkeys), sc);
     s.hits.push((HitId::ResetHotkeys, reset_r));
@@ -1160,8 +1161,13 @@ extern "system" fn main_wnd_proc(
             });
             LRESULT(0)
         }
-        WM_KEYDOWN | WM_SYSKEYDOWN => {
+        WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
             let vk = wparam.0 as u32;
+            let is_keyup = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+            // Windows suppresses WM_KEYDOWN for Print Screen (VK_SNAPSHOT) and only delivers WM_KEYUP/WM_SYSKEYUP.
+            if is_keyup && vk != VK_SNAPSHOT.0 as u32 {
+                return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            }
             let mut handled = false;
             let mut resume_only = false;
             MAIN_WIN.with(|slot| {
