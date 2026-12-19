@@ -1,0 +1,55 @@
+# LiteShot
+
+轻量级 Windows 桌面截图工具，基于 **纯 Rust + Win32 + Direct2D / DirectWrite + Windows Media OCR + WinHTTP** 原生编写。
+
+无 Qt / Electron / WebView2 / CMake / vcpkg 依赖，`cargo build --release` 即可生成单个绿色可执行文件。
+
+## 核心功能
+
+- **区域截图**：全虚拟桌面（多显示器）瞬时冻结捕获、智能窗口悬停吸附、8 向边框拖拽缩放、像素级放大镜取色（按 `C` 复制色值）、一键复制 / 保存 PNG·JPEG。
+- **滚动长截图**：自动滚动 / 手动滚动双模式、粘性顶栏与底栏识别排除、右侧滚动条干扰排除、实时缩略图预览侧栏、支持暂停/继续/完成并复制/保存/识别/翻译；覆盖窗口启用 `WDA_EXCLUDEFROMCAPTURE`，不会被截进成片。
+- **提取文字 (OCR)**：调用 Windows 原生 `Windows.Media.Ocr` 离线引擎（零额外模型体积，自动优先中文，支持切换系统已安装语言包），左侧图片叠加可点击单行复制的高亮框，右侧原生可编辑文本框；超长截图自动分块识别并去重。
+- **在线翻译**：独立对照翻译窗口（480ms 自动防抖翻译、语言互换、失败重试、复制并关闭），内置：
+  - `Index Translate`（默认，免费免密，国内直连）
+  - `Google 翻译`（免费）
+  - `MyMemory`（免费）
+  - 自定义 OpenAI 兼容 API（支持 DeepSeek / 通义千问 / Ollama / OpenAI 等）
+
+## 默认快捷键
+
+| 功能 | 默认快捷键 |
+| --- | --- |
+| 区域截图 | `Ctrl+Alt+A` |
+| 长截图 | `Ctrl+Alt+S` |
+| 提取文字 (OCR) | `Ctrl+Alt+O` |
+| 截图翻译 | `Ctrl+Alt+T` |
+| 独立翻译窗口 | `Ctrl+Alt+W` |
+
+所有快捷键、浅色/深色主题、主色调（极光紫 / 晴空蓝）、OCR 语言、翻译引擎及保存目录均可在「设置」页自定义，配置保存于 `%APPDATA%\LiteShot\config.json`。
+
+## 截图模式快捷操作
+
+- 单击窗口：直接选中悬停窗口
+- 双击 / `Enter`：复制截图
+- `Esc` / 右键：重置选区或取消
+- `C`：复制光标处 `#RRGGBB` 色值
+- `Ctrl+S`：保存图片 · `Ctrl+O`：提取文字 · `Ctrl+T`：翻译 · `Ctrl+L`：长截图
+- 方向键：选区微调 1px（`Shift` + 方向键：10px）
+
+## 构建与测试
+
+仅需安装 Rust (`x86_64-pc-windows-msvc`)：
+
+```powershell
+# 运行单元测试
+cargo test
+
+# 编译单文件 Release 正式版
+cargo build --release
+```
+
+产物位于 `target\release\LiteShot.exe`。
+
+## License
+
+MIT
