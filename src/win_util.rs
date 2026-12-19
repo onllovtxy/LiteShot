@@ -1,3 +1,4 @@
+use crate::config::{HOTKEY_ACTION_COUNT, HOTKEY_SLOT_COUNT};
 use crate::image_buf::ScreenRect;
 use std::mem::size_of;
 use windows::core::{w, BOOL, PCWSTR};
@@ -35,11 +36,24 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_TOOLWINDOW,
 };
 
-pub const HOTKEY_CAPTURE: i32 = 1001;
-pub const HOTKEY_SCROLL: i32 = 1002;
-pub const HOTKEY_OCR: i32 = 1003;
-pub const HOTKEY_TRANSLATE: i32 = 1004;
-pub const HOTKEY_TRANSLATE_WIN: i32 = 1005;
+const HOTKEY_ID_BASE: i32 = 1001;
+const HOTKEY_ID_STRIDE: i32 = 10;
+
+/// Stable Win32 hotkey ID for one of the up to three slots of an action.
+pub const fn hotkey_id(action: usize, slot: usize) -> i32 {
+    HOTKEY_ID_BASE + (action as i32) * HOTKEY_ID_STRIDE + slot as i32
+}
+
+/// Map a WM_HOTKEY id back to its action index (0..5).
+pub fn hotkey_action_from_id(id: i32) -> Option<usize> {
+    let offset = id.checked_sub(HOTKEY_ID_BASE)?;
+    if offset < 0 {
+        return None;
+    }
+    let action = (offset / HOTKEY_ID_STRIDE) as usize;
+    let slot = offset % HOTKEY_ID_STRIDE;
+    (action < HOTKEY_ACTION_COUNT && slot >= 0 && slot < HOTKEY_SLOT_COUNT as i32).then_some(action)
+}
 
 pub const TRAY_ICON_ID: u32 = 1;
 
@@ -371,14 +385,10 @@ pub fn register_app_hotkey(hwnd: HWND, id: i32, spec: &str) -> bool {
 
 pub fn unregister_app_hotkeys(hwnd: HWND) {
     unsafe {
-        for id in [
-            HOTKEY_CAPTURE,
-            HOTKEY_SCROLL,
-            HOTKEY_OCR,
-            HOTKEY_TRANSLATE,
-            HOTKEY_TRANSLATE_WIN,
-        ] {
-            let _ = UnregisterHotKey(Some(hwnd), id);
+        for action in 0..HOTKEY_ACTION_COUNT {
+            for slot in 0..HOTKEY_SLOT_COUNT {
+                let _ = UnregisterHotKey(Some(hwnd), hotkey_id(action, slot));
+            }
         }
     }
 }
@@ -540,5 +550,21 @@ mod tests {
             format_vk_hotkey(false, false, true, true, b'S' as u32),
             Some("Shift+Win+S".to_string())
         );
+        assert_eq!(
+            format_vk_hotkey(true, true, true, false, b'Q' as u32),
+            Some("Ctrl+Alt+Shift+Q".to_string())
+        );
+    }
+
+    #[test]
+    fn hotkey_ids_map_to_actions_and_slots() {
+        for action in 0..HOTKEY_ACTION_COUNT {
+            for slot in 0..HOTKEY_SLOT_COUNT {
+                assert_eq!(hotkey_action_from_id(hotkey_id(action, slot)), Some(action));
+            }
+        }
+        assert_eq!(hotkey_action_from_id(9999), None);
+        assert_eq!(hotkey_action_from_id(HOTKEY_ID_BASE - 1), None);
+        assert_eq!(hotkey_action_from_id(HOTKEY_ID_BASE + 3), None);
     }
 }

@@ -45,6 +45,7 @@ pub fn generate_brand_rgba(size: u32) -> Vec<u8> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VecIcon {
     Capture,
+    Record,
     Scroll,
     Ocr,
     Translate,
@@ -124,6 +125,13 @@ pub fn draw_vec_icon(
                     radiusY: 2.3 * u,
                 };
                 rt.DrawEllipse(&el, &base_brush, sw, None);
+            }
+            VecIcon::Record => {
+                // Minimal video camera outline
+                rrect(2.8, 5.4, 12.8, 14.6, 2.0);
+                line(12.8, 9.0, 17.2, 6.7);
+                line(17.2, 6.7, 17.2, 13.3);
+                line(17.2, 13.3, 12.8, 11.0);
             }
             VecIcon::Scroll => {
                 // Tall frame with down arrow

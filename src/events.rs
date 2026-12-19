@@ -17,6 +17,7 @@ pub enum CaptureMode {
     Scroll,
     Ocr,
     Translate,
+    Record,
 }
 
 pub enum AppEvent {
@@ -32,12 +33,18 @@ pub enum AppEvent {
     OpenTranslateText(String),
     OpenTranslateFromImage(ImageBuf),
     OpenStandaloneTranslate,
+    StartRecording(ScreenRect),
     ConfigUpdated(AppConfig),
     ConfigApiUpdated(AppConfig),
     PauseHotkeys(bool),
     ShowToast(String),
     ScrollSessionClosed,
     OverlayClosed,
+    RecordingFinished {
+        path: Option<String>,
+        error: Option<String>,
+        cancelled: bool,
+    },
 }
 
 struct EventBus {

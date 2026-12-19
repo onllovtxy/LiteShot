@@ -1,4 +1,7 @@
-use crate::config::{AccentPreset, AppConfig, ScrollMode, ThemeMode, TranslateEngine};
+use crate::config::{
+    AccentPreset, AppConfig, ScrollMode, ThemeMode, TranslateEngine, HOTKEY_ACTION_COUNT,
+    HOTKEY_SLOT_COUNT,
+};
 use crate::d2d::{
     draw_bitmap, draw_button, draw_line, draw_text, fill_circle, fill_rect, fill_round_rect,
     stroke_round_rect, Align, BtnKind, D2dCtx, FRect, FontWeight,
@@ -55,6 +58,7 @@ enum HitId {
     CardScroll,
     CardOcr,
     CardTranslate,
+    CardRecord,
     OpenTranslateWin,
     ToggleThemeLight,
     ToggleThemeDark,
@@ -112,7 +116,7 @@ struct MainWinState {
     hits: Vec<(HitId, FRect)>,
     hovered: Option<HitId>,
     recording_hotkey: Option<u8>,
-    hotkey_ok: [bool; 5],
+    hotkey_ok: [bool; HOTKEY_ACTION_COUNT * HOTKEY_SLOT_COUNT],
     autostart_on: bool,
     scroll_y: f32,
     max_scroll: f32,
@@ -284,7 +288,7 @@ pub fn create_main_window(cfg: AppConfig, show_initially: bool) -> Result<HWND, 
             hits: Vec::new(),
             hovered: None,
             recording_hotkey: None,
-            hotkey_ok: [true; 5],
+            hotkey_ok: [true; HOTKEY_ACTION_COUNT * HOTKEY_SLOT_COUNT],
             autostart_on,
             scroll_y: 0.0,
             max_scroll: 0.0,
@@ -348,7 +352,7 @@ pub fn show_toast(msg: String) {
     }
 }
 
-pub fn set_hotkey_states(states: [bool; 5]) {
+pub fn set_hotkey_states(states: [bool; HOTKEY_ACTION_COUNT * HOTKEY_SLOT_COUNT]) {
     let hwnd = MAIN_WIN.with(|slot| {
         let mut guard = slot.borrow_mut();
         let s = guard.as_mut()?;
@@ -784,7 +788,7 @@ fn paint_home(
             VecIcon::Capture,
             "区域截图",
             "框选区域或单击窗口，支持取色",
-            s.cfg.hotkey_capture.as_str(),
+            s.cfg.hotkey_capture.primary(),
             0,
             0,
         ),
@@ -793,7 +797,7 @@ fn paint_home(
             VecIcon::Scroll,
             "长截图",
             "自动或手动滚动，实时预览拼接",
-            s.cfg.hotkey_scroll.as_str(),
+            s.cfg.hotkey_scroll.primary(),
             1,
             0,
         ),
@@ -802,7 +806,7 @@ fn paint_home(
             VecIcon::Ocr,
             "提取文字",
             "本地离线识别，长图自动分段",
-            s.cfg.hotkey_ocr.as_str(),
+            s.cfg.hotkey_ocr.primary(),
             0,
             1,
         ),
@@ -811,7 +815,7 @@ fn paint_home(
             VecIcon::Translate,
             "截图翻译",
             "框选文字并自动对照翻译",
-            s.cfg.hotkey_translate.as_str(),
+            s.cfg.hotkey_translate.primary(),
             1,
             1,
         ),
@@ -898,8 +902,116 @@ fn paint_home(
         s.hits.push((id, r));
     }
 
+    // Full-width screen recording entry
+    let rec_y = y0 + 2.0 * (card_h + gap) + 4.0 * sc;
+    let rec_h = 72.0 * sc;
+    let rec_r = FRect::new(cx + pad, rec_y, inner_w, rec_h);
+    let rec_hov = s.hovered == Some(HitId::CardRecord);
+    fill_round_rect(rt, rec_r, p.radius_lg * sc, p.bg_container);
+    stroke_round_rect(
+        rt,
+        rec_r,
+        p.radius_lg * sc,
+        if rec_hov { p.primary } else { p.primary_border },
+        if rec_hov { 1.4 } else { 1.0 },
+    );
+    let rec_badge = FRect::new(
+        rec_r.x + 18.0 * sc,
+        rec_r.y + 16.0 * sc,
+        40.0 * sc,
+        40.0 * sc,
+    );
+    fill_round_rect(rt, rec_badge, p.radius * sc, p.primary_bg);
+    let _ = draw_vec_icon(
+        rt,
+        VecIcon::Record,
+        rec_badge.inset(9.0 * sc).to_d2d(),
+        p.primary,
+        1.7 * sc,
+    );
+    draw_text(
+        &s.d2d,
+        rt,
+        "屏幕录制",
+        FRect::new(
+            rec_r.x + 70.0 * sc,
+            rec_r.y + 12.0 * sc,
+            220.0 * sc,
+            22.0 * sc,
+        ),
+        15.0 * sc,
+        FontWeight::SemiBold,
+        p.text,
+        Align::Left,
+        false,
+    );
+    draw_text(
+        &s.d2d,
+        rt,
+        "框选区域或窗口，录制 MP4 视频并包含鼠标指针",
+        FRect::new(
+            rec_r.x + 70.0 * sc,
+            rec_r.y + 37.0 * sc,
+            (inner_w - 330.0 * sc).max(180.0 * sc),
+            20.0 * sc,
+        ),
+        11.5 * sc,
+        FontWeight::Normal,
+        p.text_muted,
+        Align::Left,
+        false,
+    );
+    let rec_hk = s.cfg.hotkey_record.primary();
+    let rec_hk_disp = if rec_hk.trim().is_empty() {
+        "未设置"
+    } else {
+        rec_hk
+    };
+    let rec_hw = (s
+        .d2d
+        .measure_text_width(rec_hk_disp, 11.0 * sc, FontWeight::Medium)
+        + 16.0 * sc)
+        .max(64.0 * sc);
+    let rec_hr = FRect::new(
+        rec_r.x + rec_r.w - 132.0 * sc - rec_hw - 14.0 * sc,
+        rec_r.y + (rec_h - 24.0 * sc) * 0.5,
+        rec_hw,
+        24.0 * sc,
+    );
+    fill_round_rect(rt, rec_hr, 5.0 * sc, p.bg_layout);
+    stroke_round_rect(rt, rec_hr, 5.0 * sc, p.border, 1.0);
+    draw_text(
+        &s.d2d,
+        rt,
+        rec_hk_disp,
+        rec_hr,
+        11.0 * sc,
+        FontWeight::Medium,
+        p.text_secondary,
+        Align::Center,
+        false,
+    );
+    let rec_btn = FRect::new(
+        rec_r.x + rec_r.w - 124.0 * sc,
+        rec_r.y + (rec_h - 36.0 * sc) * 0.5,
+        108.0 * sc,
+        36.0 * sc,
+    );
+    draw_button(
+        &s.d2d,
+        rt,
+        &p,
+        rec_btn,
+        "开始录制",
+        Some(VecIcon::Record),
+        BtnKind::Primary,
+        rec_hov,
+        sc,
+    );
+    s.hits.push((HitId::CardRecord, rec_r));
+
     // Quick standalone translate bar
-    let ty = y0 + 2.0 * (card_h + gap) + 4.0 * sc;
+    let ty = rec_y + rec_h + 12.0 * sc;
     let bar = FRect::new(cx + pad, ty, inner_w, 64.0 * sc);
     fill_round_rect(rt, bar, p.radius_lg * sc, p.bg_container);
     stroke_round_rect(rt, bar, p.radius_lg * sc, p.border_secondary, 1.0);
@@ -925,10 +1037,10 @@ fn paint_home(
         Align::Left,
         false,
     );
-    let tr_hk = if s.cfg.hotkey_translate_window.trim().is_empty() {
+    let tr_hk = if s.cfg.hotkey_translate_window.primary().is_empty() {
         "未设置"
     } else {
-        s.cfg.hotkey_translate_window.as_str()
+        s.cfg.hotkey_translate_window.primary()
     };
     let thw = (s
         .d2d
@@ -1010,7 +1122,7 @@ fn paint_settings(
     let top_pad = 36.0 * sc;
     let title_h = 42.0 * sc;
     let c1_h = 280.0 * sc;
-    let c2_h = 46.0 * sc + 5.0 * 36.0 * sc + 12.0 * sc;
+    let c2_h = 46.0 * sc + HOTKEY_ACTION_COUNT as f32 * 36.0 * sc + 12.0 * sc;
     let show_custom_api = s.cfg.translate_engine == TranslateEngine::CustomOpenAi;
     let c3_h = if show_custom_api {
         266.0 * sc
@@ -1368,19 +1480,20 @@ fn paint_settings(
 
     // 2. 全局快捷键 card
     let hk_rows = [
-        (0u8, "区域截图", s.cfg.hotkey_capture.as_str()),
-        (1, "长截图", s.cfg.hotkey_scroll.as_str()),
-        (2, "提取文字", s.cfg.hotkey_ocr.as_str()),
-        (3, "截图翻译", s.cfg.hotkey_translate.as_str()),
-        (4, "文本翻译", s.cfg.hotkey_translate_window.as_str()),
+        (0u8, "区域截图", &s.cfg.hotkey_capture),
+        (1, "长截图", &s.cfg.hotkey_scroll),
+        (2, "提取文字", &s.cfg.hotkey_ocr),
+        (3, "截图翻译", &s.cfg.hotkey_translate),
+        (4, "文本翻译", &s.cfg.hotkey_translate_window),
+        (5, "屏幕录制", &s.cfg.hotkey_record),
     ];
     let c2 = FRect::new(cx + pad, y, inner_w, c2_h);
     fill_round_rect(rt, c2, p.radius_lg * sc, p.bg_container);
     stroke_round_rect(rt, c2, p.radius_lg * sc, p.border_secondary, 1.0);
     let hk_title = if s.recording_hotkey.is_some() {
-        "全局快捷键（支持 PrtSc，Backspace 清空，Esc 取消）"
+        "全局快捷键（正在录入 · Backspace 清空 · Esc 取消）"
     } else {
-        "全局快捷键"
+        "全局快捷键（每个功能可录入 3 组）"
     };
     draw_text(
         &s.d2d,
@@ -1416,60 +1529,81 @@ fn paint_settings(
         sc,
     );
     s.hits.push((HitId::ResetHotkeys, reset_r));
-    for (idx, (id, label, val)) in hk_rows.iter().enumerate() {
+
+    let slot_gap = 6.0 * sc;
+    let slot_x0 = c2.x + 132.0 * sc;
+    let slot_total_w = (c2.w - 150.0 * sc).max(300.0 * sc);
+    let slot_w =
+        (slot_total_w - slot_gap * (HOTKEY_SLOT_COUNT - 1) as f32) / HOTKEY_SLOT_COUNT as f32;
+    for (idx, (_, label, slots)) in hk_rows.iter().enumerate() {
         let ry = c2.y + 44.0 * sc + idx as f32 * 36.0 * sc;
         draw_text(
             &s.d2d,
             rt,
             label,
-            FRect::new(c2.x + 18.0 * sc, ry, 180.0 * sc, 28.0 * sc),
+            FRect::new(c2.x + 18.0 * sc, ry, 78.0 * sc, 28.0 * sc),
             12.5 * sc,
             FontWeight::Normal,
             p.text_secondary,
             Align::Left,
             false,
         );
-        let ok = s.hotkey_ok[idx];
-        if !ok && !val.trim().is_empty() && s.recording_hotkey != Some(*id) {
+        let row_conflict = (0..HOTKEY_SLOT_COUNT).any(|slot| {
+            let flat = idx * HOTKEY_SLOT_COUNT + slot;
+            !s.hotkey_ok[flat] && !slots.slot(slot).trim().is_empty()
+        });
+        if row_conflict {
             draw_text(
                 &s.d2d,
                 rt,
-                "已被占用",
-                FRect::new(c2.x + c2.w - 252.0 * sc, ry, 68.0 * sc, 28.0 * sc),
-                11.5 * sc,
+                "冲突",
+                FRect::new(c2.x + 96.0 * sc, ry, 30.0 * sc, 28.0 * sc),
+                11.0 * sc,
                 FontWeight::Medium,
                 p.error,
                 Align::Left,
                 false,
             );
         }
-        let btn_lbl = if s.recording_hotkey == Some(*id) {
-            "按下组合键"
-        } else if val.trim().is_empty() {
-            "未设置"
-        } else {
-            val
-        };
-        let br = FRect::new(c2.x + c2.w - 178.0 * sc, ry, 160.0 * sc, 28.0 * sc);
-        let kind = if s.recording_hotkey == Some(*id) {
-            BtnKind::ActiveSoft
-        } else if !ok && !val.trim().is_empty() {
-            BtnKind::Danger
-        } else {
-            BtnKind::Default
-        };
-        draw_button(
-            &s.d2d,
-            rt,
-            &p,
-            br,
-            btn_lbl,
-            None,
-            kind,
-            s.hovered == Some(HitId::RecordHotkey(*id)),
-            sc,
-        );
-        s.hits.push((HitId::RecordHotkey(*id), br));
+        for slot in 0..HOTKEY_SLOT_COUNT {
+            let flat = idx * HOTKEY_SLOT_COUNT + slot;
+            let rec_id = flat as u8;
+            let val = slots.slot(slot);
+            let ok = s.hotkey_ok[flat];
+            let recording = s.recording_hotkey == Some(rec_id);
+            let btn_lbl = if recording {
+                "按组合键".to_string()
+            } else if val.trim().is_empty() {
+                format!("空位 {}", slot + 1)
+            } else {
+                val.to_string()
+            };
+            let br = FRect::new(
+                slot_x0 + slot as f32 * (slot_w + slot_gap),
+                ry,
+                slot_w,
+                28.0 * sc,
+            );
+            let kind = if recording {
+                BtnKind::ActiveSoft
+            } else if !ok && !val.trim().is_empty() {
+                BtnKind::Danger
+            } else {
+                BtnKind::Default
+            };
+            draw_button(
+                &s.d2d,
+                rt,
+                &p,
+                br,
+                &btn_lbl,
+                None,
+                kind,
+                s.hovered == Some(HitId::RecordHotkey(rec_id)),
+                sc,
+            );
+            s.hits.push((HitId::RecordHotkey(rec_id), br));
+        }
     }
 
     y += c2_h + 16.0 * sc;
@@ -2067,6 +2201,7 @@ fn handle_click(hit: HitId) {
         HitId::CardScroll => post_event(AppEvent::StartCapture(CaptureMode::Scroll)),
         HitId::CardOcr => post_event(AppEvent::StartCapture(CaptureMode::Ocr)),
         HitId::CardTranslate => post_event(AppEvent::StartCapture(CaptureMode::Translate)),
+        HitId::CardRecord => post_event(AppEvent::StartCapture(CaptureMode::Record)),
         HitId::OpenTranslateWin => post_event(AppEvent::OpenStandaloneTranslate),
         HitId::ToggleThemeLight => update_config(|s| s.cfg.theme = ThemeMode::Light),
         HitId::ToggleThemeDark => update_config(|s| s.cfg.theme = ThemeMode::Dark),
@@ -2118,6 +2253,7 @@ fn handle_click(hit: HitId) {
             MAIN_WIN.with(|slot| {
                 if let Some(s) = slot.borrow_mut().as_mut() {
                     s.recording_hotkey = Some(id);
+                    log_info!("hotkey recording start slot={id}");
                     unsafe {
                         let _ = InvalidateRect(Some(s.hwnd), None, false);
                     }
@@ -2126,15 +2262,22 @@ fn handle_click(hit: HitId) {
             // Temporarily pause global hotkeys so reassigning an existing shortcut captures cleanly.
             post_event(AppEvent::PauseHotkeys(true));
         }
-        HitId::ResetHotkeys => update_config(|s| {
-            let def = AppConfig::default();
-            s.cfg.hotkey_capture = def.hotkey_capture;
-            s.cfg.hotkey_scroll = def.hotkey_scroll;
-            s.cfg.hotkey_ocr = def.hotkey_ocr;
-            s.cfg.hotkey_translate = def.hotkey_translate;
-            s.cfg.hotkey_translate_window = def.hotkey_translate_window;
-            s.recording_hotkey = None;
-        }),
+        HitId::ResetHotkeys => {
+            let mut was_recording = false;
+            update_config(|s| {
+                was_recording = s.recording_hotkey.take().is_some();
+                let def = AppConfig::default();
+                s.cfg.hotkey_capture = def.hotkey_capture;
+                s.cfg.hotkey_scroll = def.hotkey_scroll;
+                s.cfg.hotkey_ocr = def.hotkey_ocr;
+                s.cfg.hotkey_translate = def.hotkey_translate;
+                s.cfg.hotkey_translate_window = def.hotkey_translate_window;
+                s.cfg.hotkey_record = def.hotkey_record;
+            });
+            if was_recording {
+                post_event(AppEvent::PauseHotkeys(false));
+            }
+        }
         HitId::OcrLangSelect => {
             let info = MAIN_WIN.with(|slot| {
                 let g = slot.borrow();
@@ -2510,14 +2653,15 @@ extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                             }
                             return;
                         }
+                        let action = rec_id as usize / HOTKEY_SLOT_COUNT;
+                        let slot = rec_id as usize % HOTKEY_SLOT_COUNT;
+                        if action >= HOTKEY_ACTION_COUNT {
+                            s.recording_hotkey = None;
+                            return;
+                        }
                         if vk == VK_BACK.0 as u32 || vk == VK_DELETE.0 as u32 {
-                            match rec_id {
-                                0 => s.cfg.hotkey_capture.clear(),
-                                1 => s.cfg.hotkey_scroll.clear(),
-                                2 => s.cfg.hotkey_ocr.clear(),
-                                3 => s.cfg.hotkey_translate.clear(),
-                                4 => s.cfg.hotkey_translate_window.clear(),
-                                _ => {}
+                            if let Some(slots) = s.cfg.hotkey_slots_mut(action) {
+                                slots.clear_slot(slot);
                             }
                             s.recording_hotkey = None;
                             pending_config = Some(prepare_config_change(s));
@@ -2533,13 +2677,9 @@ extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                                 || ((GetKeyState(VK_RWIN.0 as i32) as u16 & 0x8000) != 0)
                         };
                         if let Some(spec) = format_vk_hotkey(ctrl, alt, shift, win, vk) {
-                            match rec_id {
-                                0 => s.cfg.hotkey_capture = spec,
-                                1 => s.cfg.hotkey_scroll = spec,
-                                2 => s.cfg.hotkey_ocr = spec,
-                                3 => s.cfg.hotkey_translate = spec,
-                                4 => s.cfg.hotkey_translate_window = spec,
-                                _ => {}
+                            log_info!("hotkey recorded slot={rec_id} spec={spec}");
+                            if let Some(slots) = s.cfg.hotkey_slots_mut(action) {
+                                slots.set(slot, spec);
                             }
                             s.recording_hotkey = None;
                             pending_config = Some(prepare_config_change(s));

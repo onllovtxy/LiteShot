@@ -333,8 +333,8 @@ fn trigger_ocr() {
 
 fn layout_children() {
     let layout = OCR_WIN.with(|slot| {
-        let guard = slot.borrow();
-        let s = guard.as_ref()?;
+        let mut guard = slot.borrow_mut();
+        let s = guard.as_mut()?;
         let w = s.size.0 as f32;
         let h = s.size.1 as f32;
         let sc = s.scale;
@@ -345,6 +345,11 @@ fn layout_children() {
         let left_w = ((w - pad * 2.0 - gap) * 0.52).max(160.0);
         let right_x = pad + left_w + gap;
         let right_w = (w - right_x - pad).max(160.0);
+
+        // Keep the painted preview card geometry in sync with the native text
+        // editor. Without this, the right card starts at x=gap/y=0 while the
+        // editor is positioned in the right half, producing the broken layout.
+        s.img_panel_rect = FRect::new(pad, top_h + pad, left_w, inner_h);
 
         let edit_hdr = 34.0 * sc;
         let ex = (right_x + 12.0 * sc) as i32;

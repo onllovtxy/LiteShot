@@ -10,6 +10,7 @@ mod main_window;
 mod ocr;
 mod ocr_window;
 mod overlay;
+mod recorder;
 mod scroll_ui;
 mod stitch;
 mod theme;
@@ -17,7 +18,7 @@ mod translate;
 mod translate_window;
 mod win_util;
 
-use crate::config::AppConfig;
+use crate::config::{AppConfig, HOTKEY_ACTION_COUNT, HOTKEY_SLOT_COUNT};
 use crate::events::{drain_events, init_bus, AppEvent, CaptureMode, WM_APP_EVENT, WM_APP_TRAY};
 use crate::icon::create_app_hicon;
 use crate::image_buf::{copy_image_to_clipboard, default_filename, ImageBuf};
@@ -30,9 +31,8 @@ use crate::overlay::start_overlay;
 use crate::scroll_ui::start_scroll_session;
 use crate::translate_window::{open_translate_window, update_translate_theme};
 use crate::win_util::{
-    add_tray_icon, cursor_screen_pos, register_app_hotkey, register_window_class_default,
-    remove_tray_icon, unregister_app_hotkeys, update_tray_icon, HOTKEY_CAPTURE, HOTKEY_OCR,
-    HOTKEY_SCROLL, HOTKEY_TRANSLATE, HOTKEY_TRANSLATE_WIN,
+    add_tray_icon, cursor_screen_pos, hotkey_action_from_id, hotkey_id, register_app_hotkey,
+    register_window_class_default, remove_tray_icon, unregister_app_hotkeys, update_tray_icon,
 };
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -58,6 +58,7 @@ const MENU_TRANSLATE_SHOT: usize = 4;
 const MENU_TRANSLATE_WIN: usize = 5;
 const MENU_SHOW_MAIN: usize = 6;
 const MENU_EXIT: usize = 7;
+const MENU_RECORD: usize = 8;
 
 struct Controller {
     msg_hwnd: HWND,
@@ -174,23 +175,26 @@ fn main() {
 
 fn apply_hotkeys(hwnd: HWND, cfg: &AppConfig) {
     let mut conflicts = Vec::new();
-    let specs = [
-        (HOTKEY_CAPTURE, "区域截图", cfg.hotkey_capture.as_str()),
-        (HOTKEY_SCROLL, "长截图", cfg.hotkey_scroll.as_str()),
-        (HOTKEY_OCR, "提取文字", cfg.hotkey_ocr.as_str()),
-        (HOTKEY_TRANSLATE, "截图翻译", cfg.hotkey_translate.as_str()),
-        (
-            HOTKEY_TRANSLATE_WIN,
-            "翻译窗口",
-            cfg.hotkey_translate_window.as_str(),
-        ),
+    let names = [
+        "区域截图",
+        "长截图",
+        "提取文字",
+        "截图翻译",
+        "文本翻译",
+        "屏幕录制",
     ];
-    let mut states = [true; 5];
-    for (i, (id, name, spec)) in specs.iter().enumerate() {
-        let ok = register_app_hotkey(hwnd, *id, spec);
-        states[i] = ok;
-        if !ok && !spec.trim().is_empty() {
-            conflicts.push(format!("{name}({spec})"));
+    let mut states = [true; HOTKEY_ACTION_COUNT * HOTKEY_SLOT_COUNT];
+    for action in 0..HOTKEY_ACTION_COUNT {
+        let Some(slots) = cfg.hotkey_slots(action) else {
+            continue;
+        };
+        for slot in 0..HOTKEY_SLOT_COUNT {
+            let spec = slots.slot(slot);
+            let ok = register_app_hotkey(hwnd, hotkey_id(action, slot), spec);
+            states[action * HOTKEY_SLOT_COUNT + slot] = ok;
+            if !ok && !spec.trim().is_empty() {
+                conflicts.push(format!("{} #{} ({})", names[action], slot + 1, spec));
+            }
         }
     }
     crate::main_window::set_hotkey_states(states);
@@ -200,6 +204,12 @@ fn apply_hotkeys(hwnd: HWND, cfg: &AppConfig) {
 }
 
 fn begin_capture(mode: CaptureMode) {
+    if crate::recorder::is_active() {
+        if mode == CaptureMode::Record {
+            crate::recorder::finish_active_recording();
+        }
+        return;
+    }
     let cfg_opt = CTRL.with(|slot| {
         let mut g = slot.borrow_mut();
         let c = g.as_mut()?;
@@ -244,6 +254,16 @@ fn handle_app_events() {
         log_info!("app event: {}", event_name(&evt));
         match evt {
             AppEvent::StartCapture(mode) => begin_capture(mode),
+            AppEvent::StartRecording(rect) => {
+                let cfg = CTRL.with(|slot| slot.borrow().as_ref().map(|c| c.cfg.clone()));
+                if let Some(cfg) = cfg {
+                    if let Err(err) = crate::recorder::start_recording(cfg, rect) {
+                        log_warn!("start recording failed: {err}");
+                        show_main_window();
+                        show_toast(err);
+                    }
+                }
+            }
             AppEvent::RegionCaptured { mode, image, rect } => {
                 if mode == CaptureMode::Scroll {
                     let cfg = CTRL.with(|slot| slot.borrow().as_ref().map(|c| c.cfg.clone()));
@@ -378,6 +398,26 @@ fn handle_app_events() {
             }
             AppEvent::ShowToast(msg) => show_toast(msg),
             AppEvent::OverlayClosed | AppEvent::ScrollSessionClosed => {}
+            AppEvent::RecordingFinished {
+                path,
+                error,
+                cancelled,
+            } => {
+                crate::recorder::close_recording_bar();
+                show_main_window();
+                if cancelled {
+                    log_info!("recording cancelled");
+                    show_toast("已取消录制".to_string());
+                } else if let Some(err) = error {
+                    show_toast(format!("录制失败: {err}"));
+                } else if let Some(path) = path {
+                    let name = std::path::Path::new(&path)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or(path);
+                    show_toast(format!("录制已保存: {name}"));
+                }
+            }
         }
     }
 }
@@ -385,6 +425,7 @@ fn handle_app_events() {
 fn event_name(evt: &AppEvent) -> &'static str {
     match evt {
         AppEvent::StartCapture(_) => "StartCapture",
+        AppEvent::StartRecording(_) => "StartRecording",
         AppEvent::RegionCaptured { .. } => "RegionCaptured",
         AppEvent::SaveImage(_) => "SaveImage",
         AppEvent::CopyImage(_) => "CopyImage",
@@ -398,6 +439,7 @@ fn event_name(evt: &AppEvent) -> &'static str {
         AppEvent::ShowToast(_) => "ShowToast",
         AppEvent::ScrollSessionClosed => "ScrollSessionClosed",
         AppEvent::OverlayClosed => "OverlayClosed",
+        AppEvent::RecordingFinished { .. } => "RecordingFinished",
     }
 }
 
@@ -407,6 +449,7 @@ fn show_tray_menu(hwnd: HWND) {
         let _ = AppendMenuW(menu, MF_STRING, MENU_CAPTURE, w!("区域截图"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_SCROLL, w!("长截图"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_OCR, w!("提取文字"));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_RECORD, w!("屏幕录制"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_TRANSLATE_SHOT, w!("截图翻译"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_TRANSLATE_WIN, w!("打开翻译"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
@@ -431,6 +474,7 @@ fn show_tray_menu(hwnd: HWND) {
             MENU_CAPTURE => begin_capture(CaptureMode::Normal),
             MENU_SCROLL => begin_capture(CaptureMode::Scroll),
             MENU_OCR => begin_capture(CaptureMode::Ocr),
+            MENU_RECORD => begin_capture(CaptureMode::Record),
             MENU_TRANSLATE_SHOT => begin_capture(CaptureMode::Translate),
             MENU_TRANSLATE_WIN => crate::events::post_event(AppEvent::OpenStandaloneTranslate),
             MENU_SHOW_MAIN => show_main_window(),
@@ -457,15 +501,16 @@ extern "system" fn msg_host_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
         }
         WM_HOTKEY => {
             let id = wparam.0 as i32;
-            match id {
-                HOTKEY_CAPTURE => begin_capture(CaptureMode::Normal),
-                HOTKEY_SCROLL => begin_capture(CaptureMode::Scroll),
-                HOTKEY_OCR => begin_capture(CaptureMode::Ocr),
-                HOTKEY_TRANSLATE => begin_capture(CaptureMode::Translate),
-                HOTKEY_TRANSLATE_WIN => {
-                    crate::events::post_event(AppEvent::OpenStandaloneTranslate)
+            if let Some(action) = hotkey_action_from_id(id) {
+                match action {
+                    0 => begin_capture(CaptureMode::Normal),
+                    1 => begin_capture(CaptureMode::Scroll),
+                    2 => begin_capture(CaptureMode::Ocr),
+                    3 => begin_capture(CaptureMode::Translate),
+                    4 => crate::events::post_event(AppEvent::OpenStandaloneTranslate),
+                    5 => begin_capture(CaptureMode::Record),
+                    _ => {}
                 }
-                _ => {}
             }
             LRESULT(0)
         }

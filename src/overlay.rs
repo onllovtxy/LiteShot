@@ -528,6 +528,26 @@ fn dispatch_action(action: ToolbarAction) {
     }
 }
 
+fn dispatch_record_selection() {
+    let rect = OVERLAY.with(|slot| {
+        let guard = slot.borrow();
+        let st = guard.as_ref()?;
+        let sel = st.selection?;
+        Some(ScreenRect {
+            x: st.vrect.x + sel.x,
+            y: st.vrect.y + sel.y,
+            w: sel.w,
+            h: sel.h,
+        })
+    });
+    let Some(rect) = rect else {
+        return;
+    };
+    close_overlay();
+    post_event(AppEvent::OverlayClosed);
+    post_event(AppEvent::StartRecording(rect));
+}
+
 fn maybe_auto_dispatch_direct_mode() -> bool {
     let mode_and_sel = OVERLAY.with(|slot| {
         let guard = slot.borrow();
@@ -544,6 +564,7 @@ fn maybe_auto_dispatch_direct_mode() -> bool {
             CaptureMode::Scroll => dispatch_action(ToolbarAction::Scroll),
             CaptureMode::Ocr => dispatch_action(ToolbarAction::Ocr),
             CaptureMode::Translate => dispatch_action(ToolbarAction::Translate),
+            CaptureMode::Record => dispatch_record_selection(),
             CaptureMode::Normal => return false,
         }
         return true;
@@ -708,6 +729,7 @@ fn paint_overlay(st: &mut OverlayState) {
             CaptureMode::Scroll => "拖选要滚动截取的区域，Esc 取消",
             CaptureMode::Ocr => "拖选要识别的文字区域，Esc 取消",
             CaptureMode::Translate => "拖选要翻译的区域，Esc 取消",
+            CaptureMode::Record => "拖选要录制的区域或单击窗口，松开后开始录制，Esc 取消",
         };
         let hw = st
             .d2d
