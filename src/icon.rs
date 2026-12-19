@@ -1,124 +1,47 @@
 use crate::theme::Rgba;
-use windows::core::Result;
+use windows::core::{PCWSTR, Result};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
-use windows_numerics::Vector2;
 use windows::Win32::Graphics::Direct2D::{
     ID2D1Brush, ID2D1RenderTarget, ID2D1SolidColorBrush, D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
 };
-use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
-use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, HICON, ICONINFO};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    LoadImageW, HICON, IMAGE_ICON, LR_DEFAULTCOLOR,
+};
+use windows_numerics::Vector2;
 
-/// Original geometric LiteShot brand icon generator (rounded purple aperture tile + lens mark).
-pub fn create_app_hicon(size: u32, accent: Rgba) -> Option<HICON> {
-    let rgba = generate_brand_rgba(size, accent);
-    let mut bgra = Vec::with_capacity(rgba.len());
-    for chunk in rgba.chunks_exact(4) {
-        bgra.push(chunk[2]);
-        bgra.push(chunk[1]);
-        bgra.push(chunk[0]);
-        bgra.push(chunk[3]);
-    }
-    let mask_bytes = vec![0u8; ((size * size + 7) / 8) as usize];
+const APP_ICON_RESOURCE_ID: usize = 1;
+const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon_256.png");
+
+/// Loads the embedded multi-resolution LiteShot icon at the requested size.
+pub fn create_app_hicon(size: u32) -> Option<HICON> {
+    let dim = size.clamp(1, i32::MAX as u32) as i32;
     unsafe {
-        let color_bmp = CreateBitmap(
-            size as i32,
-            size as i32,
-            1,
-            32,
-            Some(bgra.as_ptr() as *const _),
-        );
-        if color_bmp.is_invalid() {
-            return None;
-        }
-        let mask_bmp = CreateBitmap(
-            size as i32,
-            size as i32,
-            1,
-            1,
-            Some(mask_bytes.as_ptr() as *const _),
-        );
-        let info = ICONINFO {
-            fIcon: true.into(),
-            xHotspot: 0,
-            yHotspot: 0,
-            hbmMask: mask_bmp,
-            hbmColor: color_bmp,
-        };
-        let icon = CreateIconIndirect(&info).ok();
-        let _ = DeleteObject(color_bmp.into());
-        if !mask_bmp.is_invalid() {
-            let _ = DeleteObject(mask_bmp.into());
-        }
-        icon
+        let hinst = GetModuleHandleW(None).ok()?;
+        let handle = LoadImageW(
+            Some(hinst.into()),
+            PCWSTR(APP_ICON_RESOURCE_ID as *const u16),
+            IMAGE_ICON,
+            dim,
+            dim,
+            LR_DEFAULTCOLOR,
+        )
+        .ok()?;
+        Some(HICON(handle.0))
     }
 }
 
-/// Renders LiteShot's rounded-square viewfinder icon into straight RGBA8 bytes.
-pub fn generate_brand_rgba(size: u32, accent: Rgba) -> Vec<u8> {
-    let mut out = vec![0u8; (size * size * 4) as usize];
-    let s = size as f32;
-    let r = s * 0.24;
-    let dark_r = (accent.r as f32 * 0.72) as f32;
-    let dark_g = (accent.g as f32 * 0.65) as f32;
-    let dark_b = (accent.b as f32 * 0.94).min(255.0);
-
-    for y in 0..size {
-        for x in 0..size {
-            let px = x as f32 + 0.5;
-            let py = y as f32 + 0.5;
-            let sdf = rounded_rect_sdf(px - s * 0.5, py - s * 0.5, s * 0.46, s * 0.46, r);
-            if sdf > 0.75 {
-                continue;
-            }
-            let bg_alpha = (0.75 - sdf).clamp(0.0, 1.0);
-            let t = ((px + py) / (2.0 * s)).clamp(0.0, 1.0);
-            let mut cr = accent.r as f32 * (1.0 - t) + dark_r * t;
-            let mut cg = accent.g as f32 * (1.0 - t) + dark_g * t;
-            let mut cb = accent.b as f32 * (1.0 - t) + dark_b * t;
-
-            // Normalized coordinates [-1, 1]
-            let nx = (px - s * 0.5) / (s * 0.5);
-            let ny = (py - s * 0.5) / (s * 0.5);
-            let stroke = (1.6 / s.max(16.0)) * 2.1;
-
-            // Crisp viewfinder corner brackets
-            let ax = nx.abs();
-            let ay = ny.abs();
-            let in_corner_outer = (ax - 0.52).abs() < stroke && ay > 0.22 && ay < 0.54 + stroke
-                || (ay - 0.52).abs() < stroke && ax > 0.22 && ax < 0.54 + stroke;
-
-            // Center shutter diamond/circle ring
-            let dist = (nx * nx + ny * ny).sqrt();
-            let in_ring = (dist - 0.20).abs() < stroke * 0.85;
-            let in_dot = dist < 0.08;
-
-            let fg_cov = if in_corner_outer || in_ring || in_dot {
-                1.0
-            } else {
-                0.0
-            };
-            if fg_cov > 0.0 {
-                cr = cr * (1.0 - fg_cov) + 255.0 * fg_cov;
-                cg = cg * (1.0 - fg_cov) + 255.0 * fg_cov;
-                cb = cb * (1.0 - fg_cov) + 255.0 * fg_cov;
-            }
-
-            let idx = ((y * size + x) * 4) as usize;
-            out[idx] = cr.clamp(0.0, 255.0) as u8;
-            out[idx + 1] = cg.clamp(0.0, 255.0) as u8;
-            out[idx + 2] = cb.clamp(0.0, 255.0) as u8;
-            out[idx + 3] = (bg_alpha * 255.0).clamp(0.0, 255.0) as u8;
-        }
+/// Decodes the embedded LiteShot icon and scales it to straight RGBA8 bytes for Direct2D.
+pub fn generate_brand_rgba(size: u32) -> Vec<u8> {
+    let src = image::load_from_memory(APP_ICON_PNG)
+        .expect("embedded LiteShot icon PNG is valid")
+        .to_rgba8();
+    let size = size.max(1);
+    if src.width() == size && src.height() == size {
+        src.into_raw()
+    } else {
+        image::imageops::resize(&src, size, size, image::imageops::FilterType::Lanczos3).into_raw()
     }
-    out
-}
-
-fn rounded_rect_sdf(px: f32, py: f32, hx: f32, hy: f32, r: f32) -> f32 {
-    let qx = px.abs() - hx + r;
-    let qy = py.abs() - hy + r;
-    let ox = qx.max(0.0);
-    let oy = qy.max(0.0);
-    (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -450,4 +373,23 @@ pub fn draw_vec_icon(
         }
     }
     Ok(())
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn embedded_brand_png_scales_to_requested_size() {
+        let rgba = generate_brand_rgba(37);
+        assert_eq!(rgba.len(), 37 * 37 * 4);
+        assert!(rgba.chunks_exact(4).any(|px| px[3] == 255));
+        assert!(rgba.chunks_exact(4).any(|px| px[3] == 0));
+    }
+
+    #[test]
+    fn embedded_windows_icon_resource_loads() {
+        assert!(create_app_hicon(32).is_some());
+    }
 }

@@ -38,6 +38,7 @@ OutputBaseFilename=LiteShot-Setup-{#MyAppVersion}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\assets\liteshot.ico
 CloseApplications=yes
 RestartApplications=no
 AppMutex=Local\LiteShot_SingleInstance

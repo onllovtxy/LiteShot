@@ -139,7 +139,7 @@ pub fn open_translate_window(cfg: AppConfig, initial_text: Option<String>) -> Re
     enable_dark_titlebar(hwnd, palette.is_dark);
     enable_rounded_corners(hwnd);
     crate::win_util::set_caption_color(hwnd, palette.bg_container.to_colorref());
-    if let Some(ic) = create_app_hicon(32, palette.primary) {
+    if let Some(ic) = create_app_hicon(32) {
         unsafe {
             SendMessageW(hwnd, windows::Win32::UI::WindowsAndMessaging::WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(ic.0 as isize)));
             SendMessageW(hwnd, windows::Win32::UI::WindowsAndMessaging::WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(ic.0 as isize)));

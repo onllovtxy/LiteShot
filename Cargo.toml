@@ -1,9 +1,10 @@
 [package]
 name = "liteshot"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "Lightweight Windows screenshot, scrolling capture, OCR, and translation tool written in pure Rust."
 license = "MIT"
+build = "build.rs"
 
 [[bin]]
 name = "LiteShot"
@@ -47,6 +48,9 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+[build-dependencies]
+winresource = "0.1"
 
 [profile.release]
 opt-level = "z"

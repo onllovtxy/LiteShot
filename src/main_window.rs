@@ -97,7 +97,6 @@ struct MainWinState {
     size: (u32, u32),
     d2d: D2dCtx,
     logo_bmp: Option<ID2D1Bitmap>,
-    logo_accent: u32,
     page: Page,
     hits: Vec<(HitId, FRect)>,
     hovered: Option<HitId>,
@@ -178,7 +177,7 @@ pub fn create_main_window(cfg: AppConfig, show_initially: bool) -> Result<HWND, 
             SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
         );
     }
-    if let Some(ic) = create_app_hicon(32, palette.primary) {
+    if let Some(ic) = create_app_hicon(32) {
         unsafe {
             SendMessageW(hwnd, windows::Win32::UI::WindowsAndMessaging::WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(ic.0 as isize)));
             SendMessageW(hwnd, windows::Win32::UI::WindowsAndMessaging::WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(ic.0 as isize)));
@@ -255,7 +254,6 @@ pub fn create_main_window(cfg: AppConfig, show_initially: bool) -> Result<HWND, 
             size: (cr.right.max(1) as u32, cr.bottom.max(1) as u32),
             d2d,
             logo_bmp: None,
-            logo_accent: 0,
             page: Page::Home,
             hits: Vec::new(),
             hovered: None,
@@ -366,11 +364,9 @@ fn paint_main(s: &mut MainWinState) {
     if s.d2d.ensure_rt(s.hwnd, w, h).is_err() {
         return;
     }
-    let accent_key = s.palette.primary.to_colorref();
-    if s.logo_bmp.is_none() || s.logo_accent != accent_key {
-        let rgba = generate_brand_rgba(64, s.palette.primary);
+    if s.logo_bmp.is_none() {
+        let rgba = generate_brand_rgba(64);
         s.logo_bmp = s.d2d.create_bitmap_from_rgba(64, 64, &rgba).ok();
-        s.logo_accent = accent_key;
     }
     let Some(rt_hwnd) = s.d2d.rt.as_ref().cloned() else {
         return;
@@ -964,7 +960,7 @@ fn apply_config_change(s: &mut MainWinState) {
         let _ = DeleteObject(s.edit_brush.into());
         s.edit_brush = CreateSolidBrush(COLORREF(s.palette.bg_container.to_colorref()));
         enable_dark_titlebar(s.hwnd, s.palette.is_dark);
-        if let Some(ic) = create_app_hicon(32, s.palette.primary) {
+        if let Some(ic) = create_app_hicon(32) {
             SendMessageW(s.hwnd, windows::Win32::UI::WindowsAndMessaging::WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(ic.0 as isize)));
             SendMessageW(s.hwnd, windows::Win32::UI::WindowsAndMessaging::WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(ic.0 as isize)));
         }

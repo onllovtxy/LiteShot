@@ -25,7 +25,6 @@ use crate::ocr::recognize_image;
 use crate::ocr_window::{open_ocr_window, update_ocr_theme};
 use crate::overlay::start_overlay;
 use crate::scroll_ui::start_scroll_session;
-use crate::theme::Palette;
 use crate::translate_window::{open_translate_window, update_translate_theme};
 use crate::win_util::{
     add_tray_icon, cursor_screen_pos, register_app_hotkey, register_window_class_default,
@@ -99,8 +98,7 @@ fn main() {
     }
 
     let cfg = AppConfig::load();
-    let palette = Palette::from_config(cfg.theme, cfg.accent);
-    let tray_icon = create_app_hicon(32, palette.primary);
+    let tray_icon = create_app_hicon(32);
 
     // Hidden message-only coordinator window for tray icon, hotkeys, and event bus.
     register_window_class_default(w!("LiteShotMsgHost"), Some(msg_host_proc));
@@ -287,12 +285,11 @@ fn handle_app_events() {
                 }
             }
             AppEvent::ConfigUpdated(new_cfg) => {
-                let palette = Palette::from_config(new_cfg.theme, new_cfg.accent);
                 CTRL.with(|slot| {
                     if let Some(c) = slot.borrow_mut().as_mut() {
                         c.cfg = new_cfg.clone();
                         apply_hotkeys(c.msg_hwnd, &c.cfg);
-                        if let Some(ic) = create_app_hicon(32, palette.primary) {
+                        if let Some(ic) = create_app_hicon(32) {
                             c.tray_icon = Some(ic);
                         }
                         if new_cfg.show_tray_icon {
