@@ -1,7 +1,8 @@
 use crate::config::AppConfig;
 use crate::d2d::{
-    draw_bitmap, draw_button, draw_line, draw_shadow_card, draw_text, fill_rect, fill_round_rect,
-    stroke_rect, stroke_round_rect, Align, BtnKind, D2dCtx, FRect, FontWeight,
+    draw_bitmap, draw_button, draw_line, draw_shadow_card, draw_text, fill_circle, fill_rect,
+    fill_round_rect, stroke_ellipse, stroke_rect, stroke_round_rect, Align, BtnKind, D2dCtx, FRect,
+    FontWeight,
 };
 use crate::events::{post_event, AppEvent, CaptureMode};
 use crate::icon::VecIcon;
@@ -30,12 +31,57 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ToolbarAction {
+    DrawRect,
+    DrawEllipse,
+    Undo,
     Scroll,
     Ocr,
     Translate,
     Save,
     Cancel,
     Copy,
+    PickColor(usize),
+    PickWidth(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DrawTool {
+    None,
+    Rect,
+    Ellipse,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Annotation {
+    kind: DrawTool,
+    rect: ScreenRect, // overlay-local coords
+    color: Rgba,
+    width: f32,
+}
+
+const ANNOT_COLORS: [Rgba; 5] = [
+    Rgba::hex(0xFF4D4F), // Red (default)
+    Rgba::hex(0x1677FF), // Blue
+    Rgba::hex(0x52C41A), // Green
+    Rgba::hex(0xFAAD14), // Amber
+    Rgba::hex(0x9254DE), // Purple
+];
+
+const ANNOT_WIDTHS: [f32; 3] = [2.5, 4.0, 6.0];
+
+fn translate_annotations(annotations: &mut [Annotation], dx: i32, dy: i32) {
+    if dx == 0 && dy == 0 {
+        return;
+    }
+    for ann in annotations {
+        ann.rect.x += dx;
+        ann.rect.y += dy;
+    }
+}
+
+fn reset_annotation_state(draw_tool: &mut DrawTool, annotations: &mut Vec<Annotation>) {
+    *draw_tool = DrawTool::None;
+    annotations.clear();
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +90,7 @@ enum DragKind {
     Creating { start_x: i32, start_y: i32 },
     Moving { start_x: i32, start_y: i32, orig: ScreenRect },
     Resizing { handle: usize, start_x: i32, start_y: i32, orig: ScreenRect },
+    Annotating { kind: DrawTool, start_x: i32, start_y: i32, cur_x: i32, cur_y: i32 },
 }
 
 struct OverlayState {
@@ -60,6 +107,10 @@ struct OverlayState {
     hover_win: Option<ScreenRect>,
     selection: Option<ScreenRect>, // local coords relative to vrect (0..w, 0..h)
     drag: DragKind,
+    draw_tool: DrawTool,
+    color_idx: usize,
+    width_idx: usize,
+    annotations: Vec<Annotation>,
     cursor_x: i32,
     cursor_y: i32,
     hovered_btn: Option<ToolbarAction>,
@@ -131,6 +182,10 @@ pub fn start_overlay(cfg: AppConfig, mode: CaptureMode) -> Result<(), String> {
             hover_win,
             selection: None,
             drag: DragKind::None,
+            draw_tool: DrawTool::None,
+            color_idx: 0,
+            width_idx: 0,
+            annotations: Vec::new(),
             cursor_x: lx,
             cursor_y: ly,
             hovered_btn: None,
@@ -249,13 +304,20 @@ fn apply_resize(orig: ScreenRect, handle: usize, dx: i32, dy: i32, bounds: Scree
     ScreenRect::from_points(l, t, r, b).clamp_to(bounds)
 }
 
-fn compute_toolbar_layout(sel: ScreenRect, vrect: ScreenRect, scale: f32) -> (FRect, Vec<(ToolbarAction, FRect)>) {
+fn compute_toolbar_layout(sel: ScreenRect, vrect: ScreenRect, scale: f32, has_undo: bool) -> (FRect, Vec<(ToolbarAction, FRect)>) {
     let btn_h = 30.0 * scale;
     let pad_x = 8.0 * scale;
     let pad_y = 6.0 * scale;
     let gap = 4.0 * scale;
     let div_w = 10.0 * scale;
 
+    let mut draw_items: Vec<(ToolbarAction, f32)> = vec![
+        (ToolbarAction::DrawRect, 32.0 * scale),
+        (ToolbarAction::DrawEllipse, 32.0 * scale),
+    ];
+    if has_undo {
+        draw_items.push((ToolbarAction::Undo, 32.0 * scale));
+    }
     let items: &[(ToolbarAction, f32)] = &[
         (ToolbarAction::Scroll, 72.0 * scale),
         (ToolbarAction::Ocr, 78.0 * scale),
@@ -268,6 +330,9 @@ fn compute_toolbar_layout(sel: ScreenRect, vrect: ScreenRect, scale: f32) -> (FR
     ];
 
     let total_w = pad_x * 2.0
+        + draw_items.iter().map(|i| i.1).sum::<f32>()
+        + gap * (draw_items.len() as f32 - 1.0)
+        + div_w
         + items.iter().map(|i| i.1).sum::<f32>()
         + gap * (items.len() as f32 - 1.0)
         + div_w
@@ -291,9 +356,14 @@ fn compute_toolbar_layout(sel: ScreenRect, vrect: ScreenRect, scale: f32) -> (FR
     }
 
     let bar = FRect::new(x, y, total_w, total_h);
-    let mut btns = Vec::with_capacity(items.len() + actions.len());
+    let mut btns = Vec::with_capacity(draw_items.len() + items.len() + actions.len());
     let mut cx = x + pad_x;
     let cy = y + pad_y;
+    for (act, w) in &draw_items {
+        btns.push((*act, FRect::new(cx, cy, *w, btn_h)));
+        cx += *w + gap;
+    }
+    cx += div_w - gap;
     for (act, w) in items {
         btns.push((*act, FRect::new(cx, cy, *w, btn_h)));
         cx += *w + gap;
@@ -307,6 +377,74 @@ fn compute_toolbar_layout(sel: ScreenRect, vrect: ScreenRect, scale: f32) -> (FR
 }
 
 fn dispatch_action(action: ToolbarAction) {
+    // Handle annotation tool / style toggles without closing the overlay.
+    match action {
+        ToolbarAction::DrawRect => {
+            OVERLAY.with(|slot| {
+                if let Some(st) = slot.borrow_mut().as_mut() {
+                    st.draw_tool = if st.draw_tool == DrawTool::Rect {
+                        DrawTool::None
+                    } else {
+                        DrawTool::Rect
+                    };
+                    unsafe {
+                        let _ = InvalidateRect(Some(st.hwnd), None, false);
+                    }
+                }
+            });
+            return;
+        }
+        ToolbarAction::DrawEllipse => {
+            OVERLAY.with(|slot| {
+                if let Some(st) = slot.borrow_mut().as_mut() {
+                    st.draw_tool = if st.draw_tool == DrawTool::Ellipse {
+                        DrawTool::None
+                    } else {
+                        DrawTool::Ellipse
+                    };
+                    unsafe {
+                        let _ = InvalidateRect(Some(st.hwnd), None, false);
+                    }
+                }
+            });
+            return;
+        }
+        ToolbarAction::Undo => {
+            OVERLAY.with(|slot| {
+                if let Some(st) = slot.borrow_mut().as_mut() {
+                    st.annotations.pop();
+                    unsafe {
+                        let _ = InvalidateRect(Some(st.hwnd), None, false);
+                    }
+                }
+            });
+            return;
+        }
+        ToolbarAction::PickColor(idx) => {
+            OVERLAY.with(|slot| {
+                if let Some(st) = slot.borrow_mut().as_mut() {
+                    st.color_idx = idx.min(ANNOT_COLORS.len() - 1);
+                    unsafe {
+                        let _ = InvalidateRect(Some(st.hwnd), None, false);
+                    }
+                }
+            });
+            return;
+        }
+        ToolbarAction::PickWidth(idx) => {
+            OVERLAY.with(|slot| {
+                if let Some(st) = slot.borrow_mut().as_mut() {
+                    st.width_idx = idx.min(ANNOT_WIDTHS.len() - 1);
+                    unsafe {
+                        let _ = InvalidateRect(Some(st.hwnd), None, false);
+                    }
+                }
+            });
+            return;
+        }
+        _ => {}
+    }
+
     let payload = OVERLAY.with(|slot| {
         let guard = slot.borrow();
         let st = guard.as_ref()?;
@@ -317,9 +455,13 @@ fn dispatch_action(action: ToolbarAction) {
         if sel.w < 4 || sel.h < 4 {
             return None;
         }
-        let cropped = st
+        let mut cropped = st
             .screen_img
             .crop(sel.x as u32, sel.y as u32, sel.w as u32, sel.h as u32);
+        // Bake annotations onto Copy/Save only; OCR, Translate, and scrolling capture use clean source pixels.
+        if matches!(action, ToolbarAction::Copy | ToolbarAction::Save) && !st.annotations.is_empty() {
+            bake_annotations(&mut cropped, sel, &st.annotations);
+        }
         let global_rect = ScreenRect {
             x: st.vrect.x + sel.x,
             y: st.vrect.y + sel.y,
@@ -373,6 +515,29 @@ fn maybe_auto_dispatch_direct_mode() -> bool {
     false
 }
 
+fn draw_annotation(
+    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    kind: DrawTool,
+    rect: ScreenRect,
+    color: Rgba,
+    width: f32,
+) {
+    let ar = FRect::new(rect.x as f32, rect.y as f32, rect.w as f32, rect.h as f32);
+    match kind {
+        DrawTool::Rect => stroke_rect(rt, ar, color, width),
+        DrawTool::Ellipse => stroke_ellipse(
+            rt,
+            ar.x + ar.w * 0.5,
+            ar.y + ar.h * 0.5,
+            ar.w * 0.5,
+            ar.h * 0.5,
+            color,
+            width,
+        ),
+        DrawTool::None => {}
+    }
+}
+
 fn paint_overlay(st: &mut OverlayState) {
     let w = st.vrect.w.max(1) as u32;
     let h = st.vrect.h.max(1) as u32;
@@ -407,6 +572,33 @@ fn paint_overlay(st: &mut OverlayState) {
         fill_rect(rt, FRect::new(0.0, b, w as f32, h as f32 - b), p.overlay_mask);
         fill_rect(rt, FRect::new(0.0, t, l, b - t), p.overlay_mask);
         fill_rect(rt, FRect::new(r, t, w as f32 - r, b - t), p.overlay_mask);
+
+        // Draw committed and in-progress annotations clipped to the committed selection.
+        if st.selection.is_some() {
+            let clip = FRect::new(l, t, sel.w as f32, sel.h as f32).to_d2d();
+            unsafe {
+                rt.PushAxisAlignedClip(
+                    &clip,
+                    windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                );
+            }
+            for ann in &st.annotations {
+                draw_annotation(rt, ann.kind, ann.rect, ann.color, ann.width);
+            }
+            if let DragKind::Annotating { kind, start_x, start_y, cur_x, cur_y } = st.drag {
+                let pr = ScreenRect::from_points(start_x, start_y, cur_x, cur_y).clamp_to(sel);
+                if pr.w >= 2 && pr.h >= 2 {
+                    draw_annotation(
+                        rt,
+                        kind,
+                        pr,
+                        ANNOT_COLORS[st.color_idx],
+                        ANNOT_WIDTHS[st.width_idx],
+                    );
+                }
+            }
+            unsafe { rt.PopAxisAlignedClip(); }
+        }
 
         // Selection border
         let border_w = if st.selection.is_some() { 2.0 } else { 1.8 };
@@ -483,39 +675,99 @@ fn paint_overlay(st: &mut OverlayState) {
     // Floating Ant Design toolbar when selection exists and not actively dragging creation.
     if let Some(sel) = st.selection {
         if !matches!(st.drag, DragKind::Creating { .. }) && sel.w >= 10 && sel.h >= 10 {
-            let (bar, btns) = compute_toolbar_layout(sel, st.vrect, s);
+            let has_undo = !st.annotations.is_empty();
+            let (bar, btns) = compute_toolbar_layout(sel, st.vrect, s, has_undo);
             st.toolbar_rect = bar;
             st.btn_rects = btns;
 
             draw_shadow_card(rt, bar, 10.0 * s, p.bg_elevated, p.border, p.shadow);
 
-            // Divider between feature tools and quick actions.
-            if st.btn_rects.len() >= 4 {
-                let left_end = st.btn_rects[2].1.x + st.btn_rects[2].1.w;
-                let right_start = st.btn_rects[3].1.x;
-                let div_x = (left_end + right_start) * 0.5;
-                draw_line(
-                    rt,
-                    div_x,
-                    bar.y + 10.0 * s,
-                    div_x,
-                    bar.y + bar.h - 10.0 * s,
-                    p.border,
-                    1.0,
-                );
+            // Dividers after annotation tools and after feature tools.
+            let div_after = [
+                ToolbarAction::Scroll,
+                ToolbarAction::Save,
+            ];
+            for next_act in div_after {
+                if let Some(pos) = st.btn_rects.iter().position(|(a, _)| *a == next_act) {
+                    if pos > 0 {
+                        let left_end = st.btn_rects[pos - 1].1.x + st.btn_rects[pos - 1].1.w;
+                        let right_start = st.btn_rects[pos].1.x;
+                        let div_x = (left_end + right_start) * 0.5;
+                        draw_line(
+                            rt,
+                            div_x,
+                            bar.y + 10.0 * s,
+                            div_x,
+                            bar.y + bar.h - 10.0 * s,
+                            p.border,
+                            1.0,
+                        );
+                    }
+                }
             }
 
             for (act, r) in &st.btn_rects {
                 let hovered = st.hovered_btn == Some(*act);
                 let (label, icon, kind) = match act {
+                    ToolbarAction::DrawRect => (
+                        "",
+                        Some(VecIcon::Rect),
+                        if st.draw_tool == DrawTool::Rect { BtnKind::ActiveSoft } else { BtnKind::Ghost },
+                    ),
+                    ToolbarAction::DrawEllipse => (
+                        "",
+                        Some(VecIcon::Circle),
+                        if st.draw_tool == DrawTool::Ellipse { BtnKind::ActiveSoft } else { BtnKind::Ghost },
+                    ),
+                    ToolbarAction::Undo => ("", Some(VecIcon::Undo), BtnKind::Ghost),
                     ToolbarAction::Scroll => ("长截图", Some(VecIcon::Scroll), BtnKind::Ghost),
                     ToolbarAction::Ocr => ("提取文字", Some(VecIcon::Ocr), BtnKind::Ghost),
                     ToolbarAction::Translate => ("翻译", Some(VecIcon::Translate), BtnKind::Ghost),
                     ToolbarAction::Save => ("", Some(VecIcon::Save), BtnKind::Ghost),
                     ToolbarAction::Cancel => ("", Some(VecIcon::Close), BtnKind::Danger),
                     ToolbarAction::Copy => ("复制", Some(VecIcon::Check), BtnKind::Primary),
+                    ToolbarAction::PickColor(_) | ToolbarAction::PickWidth(_) => continue,
                 };
                 draw_button(&st.d2d, rt, &p, *r, label, icon, kind, hovered, s);
+            }
+
+            // Compact style popover bar (color dots + stroke width) shown only when Rect or Circle tool is active.
+            if st.draw_tool != DrawTool::None {
+                let sub_h = 34.0 * s;
+                let sub_w = 216.0 * s;
+                let sub_x = bar.x.clamp(8.0 * s, (st.vrect.w as f32 - sub_w - 8.0 * s).max(8.0 * s));
+                let below = bar.y + bar.h + 6.0 * s;
+                let sub_y = if below + sub_h <= st.vrect.h as f32 - 8.0 * s {
+                    below
+                } else {
+                    (bar.y - sub_h - 6.0 * s).max(8.0 * s)
+                };
+                let sub = FRect::new(sub_x, sub_y, sub_w, sub_h);
+                draw_shadow_card(rt, sub, 8.0 * s, p.bg_elevated, p.border, p.shadow);
+
+                let mut sx = sub.x + 12.0 * s;
+                let cy = sub.y + sub.h * 0.5;
+                for (i, col) in ANNOT_COLORS.iter().enumerate() {
+                    let hr = FRect::new(sx - 10.0 * s, cy - 10.0 * s, 20.0 * s, 20.0 * s);
+                    if st.color_idx == i {
+                        stroke_ellipse(rt, sx, cy, 8.5 * s, 8.5 * s, p.text, 1.5);
+                    }
+                    fill_circle(rt, sx, cy, 6.0 * s, *col);
+                    st.btn_rects.push((ToolbarAction::PickColor(i), hr));
+                    sx += 22.0 * s;
+                }
+                draw_line(rt, sx - 6.0 * s, sub.y + 8.0 * s, sx - 6.0 * s, sub.y + sub.h - 8.0 * s, p.border, 1.0);
+                sx += 12.0 * s;
+                let dot_radii = [2.4 * s, 4.0 * s, 5.6 * s];
+                for (i, rad) in dot_radii.iter().enumerate() {
+                    let hr = FRect::new(sx - 11.0 * s, cy - 11.0 * s, 22.0 * s, 22.0 * s);
+                    if st.width_idx == i {
+                        fill_circle(rt, sx, cy, 9.5 * s, p.primary_bg);
+                    }
+                    fill_circle(rt, sx, cy, *rad, if st.width_idx == i { p.primary } else { p.text_secondary });
+                    st.btn_rects.push((ToolbarAction::PickWidth(i), hr));
+                    sx += 24.0 * s;
+                }
             }
         } else {
             st.btn_rects.clear();
@@ -666,15 +918,28 @@ extern "system" fn overlay_wnd_proc(
                             let dy = y - start_y;
                             let nx = (orig.x + dx).clamp(0, bounds.w - orig.w);
                             let ny = (orig.y + dy).clamp(0, bounds.h - orig.h);
-                            st.selection = Some(ScreenRect {
+                            let next = ScreenRect {
                                 x: nx,
                                 y: ny,
                                 w: orig.w,
                                 h: orig.h,
-                            });
+                            };
+                            if let Some(prev) = st.selection {
+                                translate_annotations(&mut st.annotations, next.x - prev.x, next.y - prev.y);
+                            }
+                            st.selection = Some(next);
                         }
                         DragKind::Resizing { handle, start_x, start_y, orig } => {
                             st.selection = Some(apply_resize(orig, handle, x - start_x, y - start_y, bounds));
+                        }
+                        DragKind::Annotating { kind, start_x, start_y, .. } => {
+                            st.drag = DragKind::Annotating {
+                                kind,
+                                start_x,
+                                start_y,
+                                cur_x: x,
+                                cur_y: y,
+                            };
                         }
                     }
                     unsafe {
@@ -695,6 +960,24 @@ extern "system" fn overlay_wnd_proc(
                     }
                 }
                 if let Some(sel) = st.selection {
+                    if st.draw_tool != DrawTool::None
+                        && x >= sel.x
+                        && x < sel.right()
+                        && y >= sel.y
+                        && y < sel.bottom()
+                    {
+                        st.drag = DragKind::Annotating {
+                            kind: st.draw_tool,
+                            start_x: x,
+                            start_y: y,
+                            cur_x: x,
+                            cur_y: y,
+                        };
+                        unsafe {
+                            let _ = SetCapture(hwnd);
+                        }
+                        return None;
+                    }
                     if let Some(h) = hit_test_handle(sel, x, y) {
                         st.drag = DragKind::Resizing {
                             handle: h,
@@ -719,11 +1002,14 @@ extern "system" fn overlay_wnd_proc(
                         return None;
                     }
                 }
+                reset_annotation_state(&mut st.draw_tool, &mut st.annotations);
                 st.drag = DragKind::Creating {
                     start_x: x,
                     start_y: y,
                 };
                 st.selection = None;
+                st.hovered_btn = None;
+                st.btn_rects.clear();
                 unsafe {
                     let _ = SetCapture(hwnd);
                     let _ = InvalidateRect(Some(hwnd), None, false);
@@ -778,6 +1064,23 @@ extern "system" fn overlay_wnd_proc(
                         }
                         false
                     }
+                    DragKind::Annotating { kind, start_x, start_y, .. } => {
+                        if let Some(sel) = st.selection {
+                            let rect = ScreenRect::from_points(start_x, start_y, x, y).clamp_to(sel);
+                            if rect.w >= 4 && rect.h >= 4 {
+                                st.annotations.push(Annotation {
+                                    kind,
+                                    rect,
+                                    color: ANNOT_COLORS[st.color_idx],
+                                    width: ANNOT_WIDTHS[st.width_idx],
+                                });
+                            }
+                        }
+                        unsafe {
+                            let _ = InvalidateRect(Some(hwnd), None, false);
+                        }
+                        false
+                    }
                     DragKind::None => false,
                 }
             });
@@ -787,14 +1090,16 @@ extern "system" fn overlay_wnd_proc(
             LRESULT(0)
         }
         WM_LBUTTONDBLCLK => {
-            let has_sel = OVERLAY.with(|slot| {
+            let can_copy = OVERLAY.with(|slot| {
                 slot.borrow()
                     .as_ref()
-                    .and_then(|s| s.selection)
-                    .map(|r| r.w >= 10 && r.h >= 10)
+                    .map(|s| {
+                        s.draw_tool == DrawTool::None
+                            && s.selection.map(|r| r.w >= 10 && r.h >= 10).unwrap_or(false)
+                    })
                     .unwrap_or(false)
             });
-            if has_sel {
+            if can_copy {
                 dispatch_action(ToolbarAction::Copy);
             }
             LRESULT(0)
@@ -804,7 +1109,10 @@ extern "system" fn overlay_wnd_proc(
                 let mut guard = slot.borrow_mut();
                 if let Some(st) = guard.as_mut() {
                     if st.selection.is_some() {
+                        reset_annotation_state(&mut st.draw_tool, &mut st.annotations);
+                        st.drag = DragKind::None;
                         st.selection = None;
+                        st.hovered_btn = None;
                         st.btn_rects.clear();
                         unsafe {
                             let _ = InvalidateRect(Some(hwnd), None, false);
@@ -827,6 +1135,8 @@ extern "system" fn overlay_wnd_proc(
                 dispatch_action(ToolbarAction::Cancel);
             } else if vk == VK_RETURN.0 {
                 dispatch_action(ToolbarAction::Copy);
+            } else if ctrl && vk == b'Z' as u16 {
+                dispatch_action(ToolbarAction::Undo);
             } else if ctrl && vk == b'S' as u16 {
                 dispatch_action(ToolbarAction::Save);
             } else if ctrl && vk == b'O' as u16 {
@@ -872,5 +1182,164 @@ extern "system" fn overlay_wnd_proc(
         }
         WM_DESTROY => LRESULT(0),
         _ => unsafe { windows::Win32::UI::WindowsAndMessaging::DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+/// Anti-aliased SDF stroke rasterizer that bakes rectangle/ellipse annotations into BGRA8 pixels.
+fn bake_annotations(img: &mut ImageBuf, sel: ScreenRect, anns: &[Annotation]) {
+    let w = img.width as i32;
+    let h = img.height as i32;
+    for ann in anns {
+        let lx = (ann.rect.x - sel.x) as f32;
+        let ly = (ann.rect.y - sel.y) as f32;
+        let rw = ann.rect.w as f32;
+        let rh = ann.rect.h as f32;
+        if rw < 1.0 || rh < 1.0 {
+            continue;
+        }
+        let half_sw = ann.width * 0.5;
+        let pad = (half_sw + 2.0).ceil() as i32;
+        let x0 = (lx as i32 - pad).max(0);
+        let y0 = (ly as i32 - pad).max(0);
+        let x1 = ((lx + rw).ceil() as i32 + pad).min(w - 1);
+        let y1 = ((ly + rh).ceil() as i32 + pad).min(h - 1);
+
+        let cx = lx + rw * 0.5;
+        let cy = ly + rh * 0.5;
+        let rx = (rw * 0.5).max(0.5);
+        let ry = (rh * 0.5).max(0.5);
+
+        for py in y0..=y1 {
+            for px in x0..=x1 {
+                let fx = px as f32 + 0.5;
+                let fy = py as f32 + 0.5;
+                let dist = match ann.kind {
+                    DrawTool::Rect => {
+                        let qx = (fx - cx).abs() - rx;
+                        let qy = (fy - cy).abs() - ry;
+                        let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+                        let inside = qx.max(qy).min(0.0);
+                        (outside + inside).abs()
+                    }
+                    DrawTool::Ellipse => {
+                        // Approximate Euclidean distance to ellipse perimeter using gradient normalization.
+                        let dx = fx - cx;
+                        let dy = fy - cy;
+                        let nx = dx / rx;
+                        let ny = dy / ry;
+                        let f = nx * nx + ny * ny - 1.0;
+                        let gx = 2.0 * dx / (rx * rx);
+                        let gy = 2.0 * dy / (ry * ry);
+                        let gmag = (gx * gx + gy * gy).sqrt().max(1e-4);
+                        (f / gmag).abs()
+                    }
+                    DrawTool::None => continue,
+                };
+                let cov = (half_sw + 0.75 - dist).clamp(0.0, 1.0);
+                if cov <= 0.0 {
+                    continue;
+                }
+                let idx = ((py * w + px) * 4) as usize;
+                let inv = 1.0 - cov;
+                img.bgra[idx] = (img.bgra[idx] as f32 * inv + ann.color.b as f32 * cov)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                img.bgra[idx + 1] = (img.bgra[idx + 1] as f32 * inv + ann.color.g as f32 * cov)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                img.bgra[idx + 2] = (img.bgra[idx + 2] as f32 * inv + ann.color.r as f32 * cov)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                img.bgra[idx + 3] = 255;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bakes_rect_and_ellipse_annotations_into_pixels() {
+        let mut img = ImageBuf::new_solid(120, 100, 255, 255, 255, 255);
+        let sel = ScreenRect { x: 10, y: 10, w: 120, h: 100 };
+        let anns = vec![
+            Annotation {
+                kind: DrawTool::Rect,
+                rect: ScreenRect { x: 20, y: 20, w: 40, h: 30 },
+                color: Rgba::hex(0xFF4D4F),
+                width: 3.0,
+            },
+            Annotation {
+                kind: DrawTool::Ellipse,
+                rect: ScreenRect { x: 70, y: 30, w: 40, h: 40 },
+                color: Rgba::hex(0x1677FF),
+                width: 3.0,
+            },
+        ];
+        bake_annotations(&mut img, sel, &anns);
+
+        // Top border of red rectangle at local (30, 10) must be reddish.
+        let (r, g, b) = img.pixel_rgb(30, 10);
+        assert!(r > 230 && g < 110 && b < 110, "expected red rect pixel, got ({r},{g},{b})");
+        // Center of rectangle stays white.
+        assert_eq!(img.pixel_rgb(30, 25), (255, 255, 255));
+        // Top of blue ellipse at local (80, 20) must be bluish.
+        let (r2, g2, b2) = img.pixel_rgb(80, 20);
+        assert!(b2 > 220 && r2 < 70, "expected blue ellipse pixel, got ({r2},{g2},{b2})");
+        assert_eq!(img.pixel_rgb(80, 40), (255, 255, 255));
+    }
+
+    #[test]
+    fn moving_selection_translates_annotations_with_it() {
+        let mut anns = vec![Annotation {
+            kind: DrawTool::Rect,
+            rect: ScreenRect { x: 120, y: 80, w: 50, h: 30 },
+            color: ANNOT_COLORS[0],
+            width: ANNOT_WIDTHS[0],
+        }];
+        let before = ScreenRect { x: 100, y: 60, w: 200, h: 150 };
+        let after = ScreenRect { x: 145, y: 45, w: 200, h: 150 };
+
+        translate_annotations(&mut anns, after.x - before.x, after.y - before.y);
+
+        assert_eq!(anns[0].rect, ScreenRect { x: 165, y: 65, w: 50, h: 30 });
+    }
+
+    #[test]
+    fn resetting_annotation_state_clears_tool_and_history() {
+        let mut tool = DrawTool::Ellipse;
+        let mut anns = vec![Annotation {
+            kind: DrawTool::Ellipse,
+            rect: ScreenRect { x: 20, y: 20, w: 30, h: 30 },
+            color: ANNOT_COLORS[1],
+            width: ANNOT_WIDTHS[1],
+        }];
+
+        reset_annotation_state(&mut tool, &mut anns);
+
+        assert_eq!(tool, DrawTool::None);
+        assert!(anns.is_empty());
+    }
+
+    #[test]
+    fn bake_annotations_clips_partially_outside_selection() {
+        let mut img = ImageBuf::new_solid(30, 30, 255, 255, 255, 255);
+        let sel = ScreenRect { x: 100, y: 100, w: 30, h: 30 };
+        let anns = vec![Annotation {
+            kind: DrawTool::Rect,
+            rect: ScreenRect { x: 80, y: 80, w: 40, h: 40 },
+            color: Rgba::hex(0xFF4D4F),
+            width: 4.0,
+        }];
+
+        bake_annotations(&mut img, sel, &anns);
+
+        let (r, g, b) = img.pixel_rgb(20, 10);
+        assert!(r > 230 && g < 110 && b < 110, "expected clipped right edge, got ({r},{g},{b})");
+        let (r2, g2, b2) = img.pixel_rgb(10, 20);
+        assert!(r2 > 230 && g2 < 110 && b2 < 110, "expected clipped bottom edge, got ({r2},{g2},{b2})");
+        assert_eq!(img.pixel_rgb(10, 10), (255, 255, 255));
     }
 }

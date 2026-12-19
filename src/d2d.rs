@@ -340,11 +340,15 @@ pub fn fill_circle(rt: &ID2D1RenderTarget, cx: f32, cy: f32, radius: f32, color:
 
 #[allow(dead_code)]
 pub fn stroke_circle(rt: &ID2D1RenderTarget, cx: f32, cy: f32, radius: f32, color: Rgba, width: f32) {
+    stroke_ellipse(rt, cx, cy, radius, radius, color, width);
+}
+
+pub fn stroke_ellipse(rt: &ID2D1RenderTarget, cx: f32, cy: f32, rx: f32, ry: f32, color: Rgba, width: f32) {
     if let Ok(b) = brush(rt, color) {
         let el = D2D1_ELLIPSE {
             point: Vector2 { X: cx, Y: cy },
-            radiusX: radius,
-            radiusY: radius,
+            radiusX: rx,
+            radiusY: ry,
         };
         unsafe { rt.DrawEllipse(&el, &b, width, None) };
     }

@@ -143,6 +143,9 @@ pub enum VecIcon {
     Moon,
     Trash,
     ChevronDown,
+    Rect,
+    Circle,
+    Undo,
 }
 
 /// Draws a crisp 16..24px minimalist stroke vector icon centered inside `rect`.
@@ -407,6 +410,42 @@ pub fn draw_vec_icon(
             VecIcon::ChevronDown => {
                 line(5.8, 8.0, 10.0, 12.4);
                 line(10.0, 12.4, 14.2, 8.0);
+            }
+            VecIcon::Rect => {
+                rrect(3.4, 4.4, 16.6, 15.6, 1.5);
+            }
+            VecIcon::Circle => {
+                let el = D2D1_ELLIPSE {
+                    point: pt(10.0, 10.0),
+                    radiusX: 6.4 * u,
+                    radiusY: 6.4 * u,
+                };
+                rt.DrawEllipse(&el, &base_brush, sw, None);
+            }
+            VecIcon::Undo => {
+                // Clean curved-back undo arrow
+                line(4.4, 8.4, 7.8, 5.0);
+                line(4.4, 8.4, 7.8, 11.8);
+                line(4.8, 8.4, 12.2, 8.4);
+                let r = 3.6 * u;
+                for seg in 0..8 {
+                    let a0 = -std::f32::consts::FRAC_PI_2 + seg as f32 * (std::f32::consts::PI / 8.0);
+                    let a1 = a0 + std::f32::consts::PI / 8.0;
+                    rt.DrawLine(
+                        Vector2 {
+                            X: cx + 2.2 * u + a0.cos() * r,
+                            Y: cy + 2.0 * u + a0.sin() * r,
+                        },
+                        Vector2 {
+                            X: cx + 2.2 * u + a1.cos() * r,
+                            Y: cy + 2.0 * u + a1.sin() * r,
+                        },
+                        &base_brush,
+                        sw,
+                        None,
+                    );
+                }
+                line(12.2, 15.6, 8.6, 15.6);
             }
         }
     }
