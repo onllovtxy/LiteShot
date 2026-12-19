@@ -1,18 +1,17 @@
 use crate::icon::{draw_vec_icon, VecIcon};
 use crate::image_buf::ImageBuf;
 use crate::theme::{Palette, Rgba};
+use windows::core::Interface;
 use windows::core::{w, Result};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_IGNORE, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
 };
-use windows::core::Interface;
-use windows_numerics::Vector2;
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1RenderTarget,
     ID2D1SolidColorBrush, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-    D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_BITMAP_PROPERTIES,
-    D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
+    D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_BITMAP_PROPERTIES, D2D1_ELLIPSE,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
     D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
@@ -25,6 +24,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows_numerics::Vector2;
 
 /// Lightweight Direct2D + DirectWrite drawing context per window.
 pub struct D2dCtx {
@@ -47,14 +47,27 @@ impl D2dCtx {
         })
     }
 
-    pub fn ensure_rt(&mut self, hwnd: HWND, width: u32, height: u32) -> Result<&ID2D1HwndRenderTarget> {
+    pub fn ensure_rt(
+        &mut self,
+        hwnd: HWND,
+        width: u32,
+        height: u32,
+    ) -> Result<&ID2D1HwndRenderTarget> {
         let w = width.max(1);
         let h = height.max(1);
         if self.rt.is_some() && self.size != (w, h) {
             let resize_ok = self
                 .rt
                 .as_ref()
-                .map(|rt| unsafe { rt.Resize(&D2D_SIZE_U { width: w, height: h }) }.is_ok())
+                .map(|rt| {
+                    unsafe {
+                        rt.Resize(&D2D_SIZE_U {
+                            width: w,
+                            height: h,
+                        })
+                    }
+                    .is_ok()
+                })
                 .unwrap_or(false);
             if resize_ok {
                 self.size = (w, h);
@@ -75,7 +88,10 @@ impl D2dCtx {
             };
             let hprops = D2D1_HWND_RENDER_TARGET_PROPERTIES {
                 hwnd,
-                pixelSize: D2D_SIZE_U { width: w, height: h },
+                pixelSize: D2D_SIZE_U {
+                    width: w,
+                    height: h,
+                },
                 presentOptions: D2D1_PRESENT_OPTIONS_NONE,
             };
             let rt = unsafe { self.d2d_factory.CreateHwndRenderTarget(&props, &hprops)? };
@@ -170,7 +186,11 @@ impl D2dCtx {
     }
 
     pub fn create_bitmap(&self, img: &ImageBuf) -> Result<ID2D1Bitmap> {
-        let rt: ID2D1RenderTarget = self.rt.as_ref().expect("render target initialized").cast()?;
+        let rt: ID2D1RenderTarget = self
+            .rt
+            .as_ref()
+            .expect("render target initialized")
+            .cast()?;
         let props = D2D1_BITMAP_PROPERTIES {
             pixelFormat: D2D1_PIXEL_FORMAT {
                 format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -192,8 +212,17 @@ impl D2dCtx {
         }
     }
 
-    pub fn create_bitmap_from_rgba(&self, width: u32, height: u32, rgba: &[u8]) -> Result<ID2D1Bitmap> {
-        let rt: ID2D1RenderTarget = self.rt.as_ref().expect("render target initialized").cast()?;
+    pub fn create_bitmap_from_rgba(
+        &self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<ID2D1Bitmap> {
+        let rt: ID2D1RenderTarget = self
+            .rt
+            .as_ref()
+            .expect("render target initialized")
+            .cast()?;
         let mut bgra = Vec::with_capacity(rgba.len());
         for c in rgba.chunks_exact(4) {
             // Premultiplied BGRA for Direct2D alpha blending.
@@ -206,7 +235,8 @@ impl D2dCtx {
         let props = D2D1_BITMAP_PROPERTIES {
             pixelFormat: D2D1_PIXEL_FORMAT {
                 format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                alphaMode: windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE_PREMULTIPLIED,
+                alphaMode:
+                    windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE_PREMULTIPLIED,
             },
             dpiX: 96.0,
             dpiY: 96.0,
@@ -313,7 +343,15 @@ pub fn stroke_round_rect(rt: &ID2D1RenderTarget, r: FRect, radius: f32, color: R
     }
 }
 
-pub fn draw_line(rt: &ID2D1RenderTarget, x1: f32, y1: f32, x2: f32, y2: f32, color: Rgba, width: f32) {
+pub fn draw_line(
+    rt: &ID2D1RenderTarget,
+    x1: f32,
+    y1: f32,
+    x2: f32,
+    y2: f32,
+    color: Rgba,
+    width: f32,
+) {
     if let Ok(b) = brush(rt, color) {
         unsafe {
             rt.DrawLine(
@@ -339,11 +377,26 @@ pub fn fill_circle(rt: &ID2D1RenderTarget, cx: f32, cy: f32, radius: f32, color:
 }
 
 #[allow(dead_code)]
-pub fn stroke_circle(rt: &ID2D1RenderTarget, cx: f32, cy: f32, radius: f32, color: Rgba, width: f32) {
+pub fn stroke_circle(
+    rt: &ID2D1RenderTarget,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    color: Rgba,
+    width: f32,
+) {
     stroke_ellipse(rt, cx, cy, radius, radius, color, width);
 }
 
-pub fn stroke_ellipse(rt: &ID2D1RenderTarget, cx: f32, cy: f32, rx: f32, ry: f32, color: Rgba, width: f32) {
+pub fn stroke_ellipse(
+    rt: &ID2D1RenderTarget,
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    color: Rgba,
+    width: f32,
+) {
     if let Ok(b) = brush(rt, color) {
         let el = D2D1_ELLIPSE {
             point: Vector2 { X: cx, Y: cy },
@@ -467,20 +520,28 @@ pub fn draw_button(
             if hovered { p.primary } else { p.text },
         ),
         BtnKind::Ghost => (
-            if hovered { p.bg_hover } else { Rgba::rgba(0, 0, 0, 0) },
+            if hovered {
+                p.bg_hover
+            } else {
+                Rgba::rgba(0, 0, 0, 0)
+            },
             Rgba::rgba(0, 0, 0, 0),
             if hovered { p.text } else { p.text_secondary },
         ),
         BtnKind::Danger => (
-            if hovered { p.error_bg } else { Rgba::rgba(0, 0, 0, 0) },
-            if hovered { p.error_border } else { Rgba::rgba(0, 0, 0, 0) },
+            if hovered {
+                p.error_bg
+            } else {
+                Rgba::rgba(0, 0, 0, 0)
+            },
+            if hovered {
+                p.error_border
+            } else {
+                Rgba::rgba(0, 0, 0, 0)
+            },
             p.error,
         ),
-        BtnKind::ActiveSoft => (
-            p.primary_bg,
-            p.primary_border,
-            p.primary,
-        ),
+        BtnKind::ActiveSoft => (p.primary_bg, p.primary_border, p.primary),
     };
     if bg.a > 0 {
         fill_round_rect(rt, r, radius, bg);
@@ -508,9 +569,29 @@ pub fn draw_button(
             let ir = FRect::new(sx, r.y + (r.h - icon_sz) * 0.5, icon_sz, icon_sz);
             let _ = draw_vec_icon(rt, ic, ir.to_d2d(), fg, 1.5 * scale);
             let tr = FRect::new(sx + icon_sz + gap, r.y, tw + 6.0 * scale, r.h);
-            draw_text(ctx, rt, label, tr, font_sz, FontWeight::Medium, fg, Align::Left, false);
+            draw_text(
+                ctx,
+                rt,
+                label,
+                tr,
+                font_sz,
+                FontWeight::Medium,
+                fg,
+                Align::Left,
+                false,
+            );
         }
     } else {
-        draw_text(ctx, rt, label, r, font_sz, FontWeight::Medium, fg, Align::Center, false);
+        draw_text(
+            ctx,
+            rt,
+            label,
+            r,
+            font_sz,
+            FontWeight::Medium,
+            fg,
+            Align::Center,
+            false,
+        );
     }
 }

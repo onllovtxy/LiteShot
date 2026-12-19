@@ -1,13 +1,11 @@
 use crate::theme::Rgba;
-use windows::core::{PCWSTR, Result};
+use windows::core::{Result, PCWSTR};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
     ID2D1Brush, ID2D1RenderTarget, ID2D1SolidColorBrush, D2D1_ELLIPSE, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::WindowsAndMessaging::{
-    LoadImageW, HICON, IMAGE_ICON, LR_DEFAULTCOLOR,
-};
+use windows::Win32::UI::WindowsAndMessaging::{LoadImageW, HICON, IMAGE_ICON, LR_DEFAULTCOLOR};
 use windows_numerics::Vector2;
 
 const APP_ICON_RESOURCE_ID: usize = 1;
@@ -352,7 +350,8 @@ pub fn draw_vec_icon(
                 line(4.8, 8.4, 12.2, 8.4);
                 let r = 3.6 * u;
                 for seg in 0..8 {
-                    let a0 = -std::f32::consts::FRAC_PI_2 + seg as f32 * (std::f32::consts::PI / 8.0);
+                    let a0 =
+                        -std::f32::consts::FRAC_PI_2 + seg as f32 * (std::f32::consts::PI / 8.0);
                     let a1 = a0 + std::f32::consts::PI / 8.0;
                     rt.DrawLine(
                         Vector2 {
@@ -374,7 +373,6 @@ pub fn draw_vec_icon(
     }
     Ok(())
 }
-
 
 #[cfg(test)]
 mod tests {

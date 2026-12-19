@@ -12,6 +12,7 @@ use crate::win_util::{
     dpi_scale_for_window, enable_dark_titlebar, enable_rounded_corners, read_window_text,
     register_window_class_default, set_window_text, wide_null,
 };
+use crate::{log_info, log_warn};
 use std::cell::RefCell;
 use std::thread;
 use windows::core::{w, PCWSTR};
@@ -78,27 +79,36 @@ thread_local! {
 }
 
 pub fn open_translate_window(cfg: AppConfig, initial_text: Option<String>) -> Result<(), String> {
-    let exists = TR_WIN.with(|slot| slot.borrow().is_some());
-    if exists {
-        TR_WIN.with(|slot| {
-            if let Some(s) = slot.borrow_mut().as_mut() {
-                s.cfg = cfg.clone();
-                s.palette = Palette::from_config(cfg.theme, cfg.accent);
-                enable_dark_titlebar(s.hwnd, s.palette.is_dark);
-                crate::win_util::set_caption_color(s.hwnd, s.palette.bg_container.to_colorref());
-                if let Some(ref txt) = initial_text {
+    let existing = TR_WIN.with(|slot| slot.borrow().as_ref().map(|s| (s.hwnd, s.src_edit)));
+    if let Some((hwnd, src_edit)) = existing {
+        update_translate_theme(&cfg);
+        if let Some(ref txt) = initial_text {
+            TR_WIN.with(|slot| {
+                if let Some(s) = slot.borrow_mut().as_mut() {
                     s.suppress_change = true;
-                    set_window_text(s.src_edit, &txt.replace('\n', "\r\n"));
+                }
+            });
+            set_window_text(src_edit, &txt.replace('\n', "\r\n"));
+            TR_WIN.with(|slot| {
+                if let Some(s) = slot.borrow_mut().as_mut() {
                     s.suppress_change = false;
                 }
-                unsafe {
-                    let _ = ShowWindow(s.hwnd, SW_SHOW);
-                    let _ = SetForegroundWindow(s.hwnd);
-                    let _ = InvalidateRect(Some(s.hwnd), None, false);
-                }
-            }
-        });
-        if initial_text.as_deref().map(|t| !t.trim().is_empty()).unwrap_or(false) {
+            });
+        }
+        log_info!(
+            "translate window show existing initial_text={}",
+            initial_text.is_some()
+        );
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(hwnd);
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+        if initial_text
+            .as_deref()
+            .map(|t| !t.trim().is_empty())
+            .unwrap_or(false)
+        {
             trigger_translate();
         }
         return Ok(());
@@ -141,8 +151,18 @@ pub fn open_translate_window(cfg: AppConfig, initial_text: Option<String>) -> Re
     crate::win_util::set_caption_color(hwnd, palette.bg_container.to_colorref());
     if let Some(ic) = create_app_hicon(32) {
         unsafe {
-            SendMessageW(hwnd, windows::Win32::UI::WindowsAndMessaging::WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(ic.0 as isize)));
-            SendMessageW(hwnd, windows::Win32::UI::WindowsAndMessaging::WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(ic.0 as isize)));
+            SendMessageW(
+                hwnd,
+                windows::Win32::UI::WindowsAndMessaging::WM_SETICON,
+                Some(WPARAM(ICON_BIG as usize)),
+                Some(LPARAM(ic.0 as isize)),
+            );
+            SendMessageW(
+                hwnd,
+                windows::Win32::UI::WindowsAndMessaging::WM_SETICON,
+                Some(WPARAM(ICON_SMALL as usize)),
+                Some(LPARAM(ic.0 as isize)),
+            );
         }
     }
 
@@ -192,8 +212,18 @@ pub fn open_translate_window(cfg: AppConfig, initial_text: Option<String>) -> Re
         )
     };
     unsafe {
-        SendMessageW(src_edit, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
-        SendMessageW(dst_edit, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
+        SendMessageW(
+            src_edit,
+            WM_SETFONT,
+            Some(WPARAM(font.0 as usize)),
+            Some(LPARAM(1)),
+        );
+        SendMessageW(
+            dst_edit,
+            WM_SETFONT,
+            Some(WPARAM(font.0 as usize)),
+            Some(LPARAM(1)),
+        );
     }
     let bg_brush = unsafe { CreateSolidBrush(COLORREF(palette.bg_container.to_colorref())) };
 
@@ -243,6 +273,7 @@ pub fn open_translate_window(cfg: AppConfig, initial_text: Option<String>) -> Re
         }
     });
 
+    log_info!("translate window created has_initial_text={has_init}");
     layout_tr_children();
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -258,54 +289,81 @@ pub fn open_translate_window(cfg: AppConfig, initial_text: Option<String>) -> Re
 pub fn close_translate_window() {
     let st = TR_WIN.with(|slot| slot.borrow_mut().take());
     if let Some(s) = st {
+        log_info!("translate window close");
         unsafe {
+            let _ = DestroyWindow(s.hwnd);
             let _ = DeleteObject(s.bg_brush.into());
             let _ = DeleteObject(s.font.into());
-            let _ = DestroyWindow(s.hwnd);
         }
     }
 }
 
 pub fn update_translate_theme(cfg: &AppConfig) {
-    TR_WIN.with(|slot| {
-        if let Some(s) = slot.borrow_mut().as_mut() {
-            s.cfg = cfg.clone();
-            s.palette = Palette::from_config(cfg.theme, cfg.accent);
-            unsafe {
-                let _ = DeleteObject(s.bg_brush.into());
-                s.bg_brush = CreateSolidBrush(COLORREF(s.palette.bg_container.to_colorref()));
-                enable_dark_titlebar(s.hwnd, s.palette.is_dark);
-                crate::win_util::set_caption_color(s.hwnd, s.palette.bg_container.to_colorref());
-                let _ = InvalidateRect(Some(s.hwnd), None, true);
-                let _ = InvalidateRect(Some(s.src_edit), None, true);
-                let _ = InvalidateRect(Some(s.dst_edit), None, true);
-            }
-        }
+    let info = TR_WIN.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        let s = guard.as_mut()?;
+        s.cfg = cfg.clone();
+        s.palette = Palette::from_config(cfg.theme, cfg.accent);
+        Some((
+            s.hwnd,
+            s.src_edit,
+            s.dst_edit,
+            s.bg_brush,
+            s.palette.is_dark,
+            s.palette.bg_container.to_colorref(),
+        ))
     });
+    if let Some((hwnd, src_edit, dst_edit, old_brush, is_dark, bg_color)) = info {
+        let new_brush = unsafe { CreateSolidBrush(COLORREF(bg_color)) };
+        TR_WIN.with(|slot| {
+            if let Some(s) = slot.borrow_mut().as_mut() {
+                s.bg_brush = new_brush;
+            }
+        });
+        unsafe {
+            let _ = DeleteObject(old_brush.into());
+            enable_dark_titlebar(hwnd, is_dark);
+            crate::win_util::set_caption_color(hwnd, bg_color);
+            let _ = InvalidateRect(Some(hwnd), None, true);
+            let _ = InvalidateRect(Some(src_edit), None, true);
+            let _ = InvalidateRect(Some(dst_edit), None, true);
+        }
+    }
 }
 
 fn trigger_translate() {
-    let job = TR_WIN.with(|slot| {
-        let mut g = slot.borrow_mut();
-        let s = g.as_mut()?;
-        let text = read_window_text(s.src_edit);
-        if text.trim().is_empty() {
-            s.loading = false;
-            s.error_text = None;
-            s.status_text = String::new();
-            set_window_text(s.dst_edit, "");
-            unsafe {
-                let _ = InvalidateRect(Some(s.hwnd), None, false);
+    let handles = TR_WIN.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|s| (s.hwnd, s.src_edit, s.dst_edit))
+    });
+    let Some((hwnd, src_edit, dst_edit)) = handles else {
+        return;
+    };
+
+    let text = read_window_text(src_edit);
+    if text.trim().is_empty() {
+        TR_WIN.with(|slot| {
+            if let Some(s) = slot.borrow_mut().as_mut() {
+                s.loading = false;
+                s.error_text = None;
+                s.status_text.clear();
             }
-            return None;
+        });
+        set_window_text(dst_edit, "");
+        unsafe {
+            let _ = InvalidateRect(Some(hwnd), None, false);
         }
+        return;
+    }
+
+    let job = TR_WIN.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        let s = guard.as_mut()?;
         s.seq += 1;
         s.loading = true;
         s.error_text = None;
         s.status_text = "翻译中".to_string();
-        unsafe {
-            let _ = InvalidateRect(Some(s.hwnd), None, false);
-        }
         Some((
             s.hwnd.0 as isize,
             s.seq,
@@ -313,12 +371,34 @@ fn trigger_translate() {
             s.source_lang.clone(),
             s.target_lang.clone(),
             s.cfg.clone(),
+            s.hwnd,
         ))
     });
 
-    if let Some((hwnd_raw, seq, text, src, dst, cfg)) = job {
+    if let Some((hwnd_raw, seq, text, src, dst, cfg, win_hwnd)) = job {
+        log_info!(
+            "translate job start seq={} src={} dst={} engine={:?} chars={}",
+            seq,
+            src,
+            dst,
+            cfg.translate_engine,
+            text.chars().count()
+        );
+        unsafe {
+            let _ = InvalidateRect(Some(win_hwnd), None, false);
+        }
         thread::spawn(move || {
             let res = translate_text(&text, &src, &dst, &cfg);
+            match &res {
+                Ok((_, target)) => {
+                    log_info!(
+                        "translate job ok seq={} chars={}",
+                        seq,
+                        target.chars().count()
+                    )
+                }
+                Err(err) => log_warn!("translate job failed seq={} err={}", seq, err),
+            }
             let boxed = Box::new(TranslateDoneMsg { seq, result: res });
             let ptr = Box::into_raw(boxed);
             unsafe {
@@ -338,14 +418,18 @@ fn trigger_translate() {
 }
 
 fn layout_tr_children() {
-    TR_WIN.with(|slot| {
-        let mut g = slot.borrow_mut();
-        let Some(s) = g.as_mut() else { return };
+    let layout = TR_WIN.with(|slot| {
+        let guard = slot.borrow();
+        let s = guard.as_ref()?;
         let w = s.size.0 as f32;
         let h = s.size.1 as f32;
         let sc = s.scale;
         let top_h = 56.0 * sc;
-        let err_h = if s.error_text.is_some() { 40.0 * sc } else { 0.0 };
+        let err_h = if s.error_text.is_some() {
+            40.0 * sc
+        } else {
+            0.0
+        };
         let bot_h = 56.0 * sc;
         let pad = 16.0 * sc;
         let gap = 14.0 * sc;
@@ -359,11 +443,14 @@ fn layout_tr_children() {
         let ew = (col_w - 24.0 * sc).max(60.0) as i32;
         let eh = (body_h - card_hdr - 16.0 * sc).max(40.0) as i32;
         let ex2 = (pad + col_w + gap + 12.0 * sc) as i32;
-        unsafe {
-            let _ = SetWindowPos(s.src_edit, None, ex1, ey, ew, eh, SWP_NOZORDER);
-            let _ = SetWindowPos(s.dst_edit, None, ex2, ey, ew, eh, SWP_NOZORDER);
-        }
+        Some((s.src_edit, s.dst_edit, ex1, ey, ew, eh, ex2))
     });
+    if let Some((src_edit, dst_edit, ex1, ey, ew, eh, ex2)) = layout {
+        unsafe {
+            let _ = SetWindowPos(src_edit, None, ex1, ey, ew, eh, SWP_NOZORDER);
+            let _ = SetWindowPos(dst_edit, None, ex2, ey, ew, eh, SWP_NOZORDER);
+        }
+    }
 }
 
 fn paint_translate(s: &mut TranslateState) {
@@ -381,7 +468,11 @@ fn paint_translate(s: &mut TranslateState) {
     let bot_h = 56.0 * sc;
     let pad = 16.0 * sc;
     let gap = 14.0 * sc;
-    let err_h = if s.error_text.is_some() { 40.0 * sc } else { 0.0 };
+    let err_h = if s.error_text.is_some() {
+        40.0 * sc
+    } else {
+        0.0
+    };
 
     unsafe { rt.BeginDraw() };
     fill_rect(rt, FRect::new(0.0, 0.0, w as f32, h as f32), p.bg_layout);
@@ -396,23 +487,67 @@ fn paint_translate(s: &mut TranslateState) {
     let mut cx = pad;
 
     let src_r = FRect::new(cx, by, 108.0 * sc, bh);
-    draw_button(&s.d2d, rt, &p, src_r, lang_label(&s.source_lang), Some(VecIcon::ChevronDown), BtnKind::Default, s.hovered_btn == Some(TrBtn::SourceLang), sc);
+    draw_button(
+        &s.d2d,
+        rt,
+        &p,
+        src_r,
+        lang_label(&s.source_lang),
+        Some(VecIcon::ChevronDown),
+        BtnKind::Default,
+        s.hovered_btn == Some(TrBtn::SourceLang),
+        sc,
+    );
     s.btn_rects.push((TrBtn::SourceLang, src_r));
     cx += src_r.w + 6.0 * sc;
 
     let swap_r = FRect::new(cx, by, 32.0 * sc, bh);
-    draw_button(&s.d2d, rt, &p, swap_r, "", Some(VecIcon::Swap), BtnKind::Ghost, s.hovered_btn == Some(TrBtn::Swap), sc);
+    draw_button(
+        &s.d2d,
+        rt,
+        &p,
+        swap_r,
+        "",
+        Some(VecIcon::Swap),
+        BtnKind::Ghost,
+        s.hovered_btn == Some(TrBtn::Swap),
+        sc,
+    );
     s.btn_rects.push((TrBtn::Swap, swap_r));
     cx += swap_r.w + 6.0 * sc;
 
     let tgt_r = FRect::new(cx, by, 108.0 * sc, bh);
-    draw_button(&s.d2d, rt, &p, tgt_r, lang_label(&s.target_lang), Some(VecIcon::ChevronDown), BtnKind::Default, s.hovered_btn == Some(TrBtn::TargetLang), sc);
+    draw_button(
+        &s.d2d,
+        rt,
+        &p,
+        tgt_r,
+        lang_label(&s.target_lang),
+        Some(VecIcon::ChevronDown),
+        BtnKind::Default,
+        s.hovered_btn == Some(TrBtn::TargetLang),
+        sc,
+    );
     s.btn_rects.push((TrBtn::TargetLang, tgt_r));
 
     let eng_label = s.cfg.translate_engine.display_name();
-    let eng_w = (s.d2d.measure_text_width(eng_label, 12.0 * sc, FontWeight::Medium) + 34.0 * sc).max(146.0 * sc);
+    let eng_w = (s
+        .d2d
+        .measure_text_width(eng_label, 12.0 * sc, FontWeight::Medium)
+        + 34.0 * sc)
+        .max(146.0 * sc);
     let eng_r = FRect::new(w as f32 - pad - eng_w, by, eng_w, bh);
-    draw_button(&s.d2d, rt, &p, eng_r, eng_label, Some(VecIcon::ChevronDown), BtnKind::ActiveSoft, s.hovered_btn == Some(TrBtn::Engine), sc);
+    draw_button(
+        &s.d2d,
+        rt,
+        &p,
+        eng_r,
+        eng_label,
+        Some(VecIcon::ChevronDown),
+        BtnKind::ActiveSoft,
+        s.hovered_btn == Some(TrBtn::Engine),
+        sc,
+    );
     s.btn_rects.push((TrBtn::Engine, eng_r));
 
     // Error alert banner (Ant Design Alert style)
@@ -431,8 +566,23 @@ fn paint_translate(s: &mut TranslateState) {
             Align::Left,
             false,
         );
-        let retry_r = FRect::new(er.x + er.w - 66.0 * sc, er.y + 3.0 * sc, 58.0 * sc, er.h - 6.0 * sc);
-        draw_button(&s.d2d, rt, &p, retry_r, "重试", None, BtnKind::Ghost, s.hovered_btn == Some(TrBtn::Retry), sc);
+        let retry_r = FRect::new(
+            er.x + er.w - 66.0 * sc,
+            er.y + 3.0 * sc,
+            58.0 * sc,
+            er.h - 6.0 * sc,
+        );
+        draw_button(
+            &s.d2d,
+            rt,
+            &p,
+            retry_r,
+            "重试",
+            None,
+            BtnKind::Ghost,
+            s.hovered_btn == Some(TrBtn::Retry),
+            sc,
+        );
         s.btn_rects.push((TrBtn::Retry, retry_r));
     }
 
@@ -444,14 +594,50 @@ fn paint_translate(s: &mut TranslateState) {
     let c1 = FRect::new(pad, body_y, col_w, body_h);
     fill_round_rect(rt, c1, p.radius_lg * sc, p.bg_container);
     stroke_round_rect(rt, c1, p.radius_lg * sc, p.border_secondary, 1.0);
-    draw_text(&s.d2d, rt, "原文", FRect::new(c1.x + 14.0 * sc, c1.y + 2.0 * sc, 100.0 * sc, 30.0 * sc), 12.0 * sc, FontWeight::SemiBold, p.text_secondary, Align::Left, false);
-    draw_line(rt, c1.x, c1.y + 32.0 * sc, c1.x + c1.w, c1.y + 32.0 * sc, p.border_secondary, 1.0);
+    draw_text(
+        &s.d2d,
+        rt,
+        "原文",
+        FRect::new(c1.x + 14.0 * sc, c1.y + 2.0 * sc, 100.0 * sc, 30.0 * sc),
+        12.0 * sc,
+        FontWeight::SemiBold,
+        p.text_secondary,
+        Align::Left,
+        false,
+    );
+    draw_line(
+        rt,
+        c1.x,
+        c1.y + 32.0 * sc,
+        c1.x + c1.w,
+        c1.y + 32.0 * sc,
+        p.border_secondary,
+        1.0,
+    );
 
     let c2 = FRect::new(pad + col_w + gap, body_y, col_w, body_h);
     fill_round_rect(rt, c2, p.radius_lg * sc, p.bg_container);
     stroke_round_rect(rt, c2, p.radius_lg * sc, p.border_secondary, 1.0);
-    draw_text(&s.d2d, rt, "译文", FRect::new(c2.x + 14.0 * sc, c2.y + 2.0 * sc, 100.0 * sc, 30.0 * sc), 12.0 * sc, FontWeight::SemiBold, p.primary, Align::Left, false);
-    draw_line(rt, c2.x, c2.y + 32.0 * sc, c2.x + c2.w, c2.y + 32.0 * sc, p.border_secondary, 1.0);
+    draw_text(
+        &s.d2d,
+        rt,
+        "译文",
+        FRect::new(c2.x + 14.0 * sc, c2.y + 2.0 * sc, 100.0 * sc, 30.0 * sc),
+        12.0 * sc,
+        FontWeight::SemiBold,
+        p.primary,
+        Align::Left,
+        false,
+    );
+    draw_line(
+        rt,
+        c2.x,
+        c2.y + 32.0 * sc,
+        c2.x + c2.w,
+        c2.y + 32.0 * sc,
+        p.border_secondary,
+        1.0,
+    );
 
     // Bottom footer action bar.
     let foot_y = h as f32 - bot_h;
@@ -476,29 +662,79 @@ fn paint_translate(s: &mut TranslateState) {
             p.success
         };
         fill_circle(rt, pad + 6.0 * sc, foot_y + bot_h * 0.5, 4.0 * sc, dot_col);
-        draw_text(&s.d2d, rt, shown, FRect::new(pad + 18.0 * sc, foot_y, 260.0 * sc, bot_h), 12.0 * sc, FontWeight::Normal, p.text_secondary, Align::Left, false);
+        draw_text(
+            &s.d2d,
+            rt,
+            shown,
+            FRect::new(pad + 18.0 * sc, foot_y, 260.0 * sc, bot_h),
+            12.0 * sc,
+            FontWeight::Normal,
+            p.text_secondary,
+            Align::Left,
+            false,
+        );
     }
 
     let fby = foot_y + (bot_h - bh) * 0.5;
     let mut rx = w as f32 - pad;
 
     let cc_r = FRect::new(rx - 98.0 * sc, fby, 98.0 * sc, bh);
-    draw_button(&s.d2d, rt, &p, cc_r, "复制并关闭", None, BtnKind::Primary, s.hovered_btn == Some(TrBtn::CopyAndClose), sc);
+    draw_button(
+        &s.d2d,
+        rt,
+        &p,
+        cc_r,
+        "复制并关闭",
+        None,
+        BtnKind::Primary,
+        s.hovered_btn == Some(TrBtn::CopyAndClose),
+        sc,
+    );
     s.btn_rects.push((TrBtn::CopyAndClose, cc_r));
     rx = cc_r.x - 8.0 * sc;
 
     let cp_r = FRect::new(rx - 86.0 * sc, fby, 86.0 * sc, bh);
-    draw_button(&s.d2d, rt, &p, cp_r, "复制译文", Some(VecIcon::Copy), BtnKind::Default, s.hovered_btn == Some(TrBtn::CopyResult), sc);
+    draw_button(
+        &s.d2d,
+        rt,
+        &p,
+        cp_r,
+        "复制译文",
+        Some(VecIcon::Copy),
+        BtnKind::Default,
+        s.hovered_btn == Some(TrBtn::CopyResult),
+        sc,
+    );
     s.btn_rects.push((TrBtn::CopyResult, cp_r));
     rx = cp_r.x - 8.0 * sc;
 
     let cl_r = FRect::new(rx - 62.0 * sc, fby, 62.0 * sc, bh);
-    draw_button(&s.d2d, rt, &p, cl_r, "关闭", None, BtnKind::Default, s.hovered_btn == Some(TrBtn::Close), sc);
+    draw_button(
+        &s.d2d,
+        rt,
+        &p,
+        cl_r,
+        "关闭",
+        None,
+        BtnKind::Default,
+        s.hovered_btn == Some(TrBtn::Close),
+        sc,
+    );
     s.btn_rects.push((TrBtn::Close, cl_r));
     rx = cl_r.x - 8.0 * sc;
 
     let clr_r = FRect::new(rx - 64.0 * sc, fby, 64.0 * sc, bh);
-    draw_button(&s.d2d, rt, &p, clr_r, "清空", Some(VecIcon::Trash), BtnKind::Ghost, s.hovered_btn == Some(TrBtn::Clear), sc);
+    draw_button(
+        &s.d2d,
+        rt,
+        &p,
+        clr_r,
+        "清空",
+        Some(VecIcon::Trash),
+        BtnKind::Ghost,
+        s.hovered_btn == Some(TrBtn::Clear),
+        sc,
+    );
     s.btn_rects.push((TrBtn::Clear, clr_r));
 
     let _ = unsafe { rt.EndDraw(None, None) };
@@ -516,7 +752,16 @@ fn popup_select(hwnd: HWND, r: FRect, items: &[&str]) -> Option<usize> {
             y: (r.y + r.h + 4.0) as i32,
         };
         let _ = ClientToScreen(hwnd, &mut pt);
-        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, None, hwnd, None).0;
+        let cmd = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
+            pt.x,
+            pt.y,
+            None,
+            hwnd,
+            None,
+        )
+        .0;
         let _ = DestroyMenu(menu);
         if cmd >= 1 {
             Some((cmd - 1) as usize)
@@ -530,61 +775,77 @@ fn handle_tr_btn(btn: TrBtn) {
     match btn {
         TrBtn::Close => close_translate_window(),
         TrBtn::Clear => {
-            TR_WIN.with(|slot| {
-                if let Some(s) = slot.borrow_mut().as_mut() {
-                    s.suppress_change = true;
-                    set_window_text(s.src_edit, "");
-                    set_window_text(s.dst_edit, "");
-                    s.suppress_change = false;
-                    s.error_text = None;
-                    s.status_text = String::new();
-                    layout_tr_children();
-                    unsafe {
-                        let _ = InvalidateRect(Some(s.hwnd), None, false);
-                    }
-                }
+            let handles = TR_WIN.with(|slot| {
+                let mut guard = slot.borrow_mut();
+                let s = guard.as_mut()?;
+                s.suppress_change = true;
+                s.error_text = None;
+                s.status_text.clear();
+                Some((s.hwnd, s.src_edit, s.dst_edit))
             });
+            if let Some((hwnd, src_edit, dst_edit)) = handles {
+                set_window_text(src_edit, "");
+                set_window_text(dst_edit, "");
+                TR_WIN.with(|slot| {
+                    if let Some(s) = slot.borrow_mut().as_mut() {
+                        s.suppress_change = false;
+                    }
+                });
+                layout_tr_children();
+                unsafe {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+            }
         }
         TrBtn::CopyResult => {
-            TR_WIN.with(|slot| {
-                if let Some(s) = slot.borrow_mut().as_mut() {
-                    let txt = read_window_text(s.dst_edit);
-                    let _ = copy_text_to_clipboard(&txt);
-                    s.copied_tip = Some(("已复制译文".to_string(), std::time::Instant::now()));
-                    unsafe {
-                        let _ = InvalidateRect(Some(s.hwnd), None, false);
+            let info = TR_WIN.with(|slot| slot.borrow().as_ref().map(|s| (s.hwnd, s.dst_edit)));
+            if let Some((hwnd, dst_edit)) = info {
+                let txt = read_window_text(dst_edit);
+                let _ = copy_text_to_clipboard(&txt);
+                TR_WIN.with(|slot| {
+                    if let Some(s) = slot.borrow_mut().as_mut() {
+                        s.copied_tip = Some(("已复制译文".to_string(), std::time::Instant::now()));
                     }
+                });
+                unsafe {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                 }
-            });
+            }
         }
         TrBtn::CopyAndClose => {
-            let txt = TR_WIN.with(|slot| {
-                slot.borrow().as_ref().map(|s| read_window_text(s.dst_edit))
-            });
-            if let Some(t) = txt {
-                let _ = copy_text_to_clipboard(&t);
+            let dst_edit = TR_WIN.with(|slot| slot.borrow().as_ref().map(|s| s.dst_edit));
+            if let Some(dst_edit) = dst_edit {
+                let txt = read_window_text(dst_edit);
+                let _ = copy_text_to_clipboard(&txt);
             }
             close_translate_window();
         }
         TrBtn::Retry => trigger_translate(),
         TrBtn::Swap => {
-            TR_WIN.with(|slot| {
-                if let Some(s) = slot.borrow_mut().as_mut() {
-                    let old_src = if s.source_lang == "auto" {
-                        "zh-CN".to_string()
-                    } else {
-                        s.source_lang.clone()
-                    };
-                    s.source_lang = s.target_lang.clone();
-                    s.target_lang = old_src;
-                    let dst_txt = read_window_text(s.dst_edit);
-                    if !dst_txt.trim().is_empty() {
-                        s.suppress_change = true;
-                        set_window_text(s.src_edit, &dst_txt);
+            let handles = TR_WIN.with(|slot| {
+                let mut guard = slot.borrow_mut();
+                let s = guard.as_mut()?;
+                let old_src = if s.source_lang == "auto" {
+                    "zh-CN".to_string()
+                } else {
+                    s.source_lang.clone()
+                };
+                s.source_lang = s.target_lang.clone();
+                s.target_lang = old_src;
+                s.suppress_change = true;
+                Some((s.src_edit, s.dst_edit))
+            });
+            if let Some((src_edit, dst_edit)) = handles {
+                let dst_txt = read_window_text(dst_edit);
+                if !dst_txt.trim().is_empty() {
+                    set_window_text(src_edit, &dst_txt);
+                }
+                TR_WIN.with(|slot| {
+                    if let Some(s) = slot.borrow_mut().as_mut() {
                         s.suppress_change = false;
                     }
-                }
-            });
+                });
+            }
             trigger_translate();
         }
         TrBtn::SourceLang => {
@@ -597,12 +858,14 @@ fn handle_tr_btn(btn: TrBtn) {
             if let Some((hwnd, r)) = info {
                 let labels: Vec<&str> = SOURCE_LANGS.iter().map(|l| l.label).collect();
                 if let Some(idx) = popup_select(hwnd, r, &labels) {
-                    TR_WIN.with(|slot| {
-                        if let Some(s) = slot.borrow_mut().as_mut() {
-                            s.source_lang = SOURCE_LANGS[idx].code.to_string();
-                        }
-                    });
-                    trigger_translate();
+                    if let Some(lang) = SOURCE_LANGS.get(idx) {
+                        TR_WIN.with(|slot| {
+                            if let Some(s) = slot.borrow_mut().as_mut() {
+                                s.source_lang = lang.code.to_string();
+                            }
+                        });
+                        trigger_translate();
+                    }
                 }
             }
         }
@@ -616,12 +879,14 @@ fn handle_tr_btn(btn: TrBtn) {
             if let Some((hwnd, r)) = info {
                 let labels: Vec<&str> = TARGET_LANGS.iter().map(|l| l.label).collect();
                 if let Some(idx) = popup_select(hwnd, r, &labels) {
-                    TR_WIN.with(|slot| {
-                        if let Some(s) = slot.borrow_mut().as_mut() {
-                            s.target_lang = TARGET_LANGS[idx].code.to_string();
-                        }
-                    });
-                    trigger_translate();
+                    if let Some(lang) = TARGET_LANGS.get(idx) {
+                        TR_WIN.with(|slot| {
+                            if let Some(s) = slot.borrow_mut().as_mut() {
+                                s.target_lang = lang.code.to_string();
+                            }
+                        });
+                        trigger_translate();
+                    }
                 }
             }
         }
@@ -638,25 +903,22 @@ fn handle_tr_btn(btn: TrBtn) {
                     .map(|e| e.display_name())
                     .collect();
                 if let Some(idx) = popup_select(hwnd, r, &labels) {
-                    TR_WIN.with(|slot| {
-                        if let Some(s) = slot.borrow_mut().as_mut() {
-                            s.cfg.translate_engine = TranslateEngine::all()[idx];
-                            let _ = s.cfg.save();
-                        }
-                    });
-                    trigger_translate();
+                    if let Some(engine) = TranslateEngine::all().get(idx).copied() {
+                        TR_WIN.with(|slot| {
+                            if let Some(s) = slot.borrow_mut().as_mut() {
+                                s.cfg.translate_engine = engine;
+                                let _ = s.cfg.save();
+                            }
+                        });
+                        trigger_translate();
+                    }
                 }
             }
         }
     }
 }
 
-extern "system" fn tr_wnd_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+extern "system" fn tr_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_ERASEBKGND => LRESULT(1),
         WM_GETMINMAXINFO => {
@@ -685,7 +947,10 @@ extern "system" fn tr_wnd_proc(
             let code = ((wparam.0 >> 16) & 0xFFFF) as u32;
             if id == ID_SRC_EDIT && code == EN_CHANGE {
                 let should = TR_WIN.with(|slot| {
-                    slot.borrow().as_ref().map(|s| !s.suppress_change).unwrap_or(false)
+                    slot.borrow()
+                        .as_ref()
+                        .map(|s| !s.suppress_change)
+                        .unwrap_or(false)
                 });
                 if should {
                     unsafe {
@@ -706,32 +971,39 @@ extern "system" fn tr_wnd_proc(
         }
         WM_APP_TRANSLATE_DONE => {
             let msg_box = unsafe { Box::from_raw(lparam.0 as *mut TranslateDoneMsg) };
-            TR_WIN.with(|slot| {
-                if let Some(s) = slot.borrow_mut().as_mut() {
-                    if msg_box.seq != s.seq {
-                        return;
+            let TranslateDoneMsg {
+                seq: msg_seq,
+                result: msg_result,
+            } = *msg_box;
+            let apply = TR_WIN.with(|slot| {
+                let mut guard = slot.borrow_mut();
+                let s = guard.as_mut()?;
+                if msg_seq != s.seq {
+                    return None;
+                }
+                s.loading = false;
+                match msg_result {
+                    Ok((translated, eff_target)) => {
+                        s.error_text = None;
+                        s.status_text = format!("已译为{}", lang_label(&eff_target));
+                        Some((s.dst_edit, Some(translated.replace('\n', "\r\n"))))
                     }
-                    s.loading = false;
-                    match msg_box.result {
-                        Ok((translated, eff_target)) => {
-                            s.error_text = None;
-                            s.status_text = format!(
-                                "已译为{}",
-                                lang_label(&eff_target)
-                            );
-                            set_window_text(s.dst_edit, &translated.replace('\n', "\r\n"));
-                        }
-                        Err(err) => {
-                            s.error_text = Some(err);
-                            s.status_text = String::new();
-                        }
-                    }
-                    layout_tr_children();
-                    unsafe {
-                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    Err(err) => {
+                        s.error_text = Some(err);
+                        s.status_text.clear();
+                        Some((s.dst_edit, None))
                     }
                 }
             });
+            if let Some((dst_edit, text_opt)) = apply {
+                if let Some(translated) = text_opt {
+                    set_window_text(dst_edit, &translated);
+                }
+                layout_tr_children();
+                unsafe {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+            }
             LRESULT(0)
         }
         WM_CTLCOLOREDIT => {

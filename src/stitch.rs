@@ -72,7 +72,8 @@ impl StitchState {
         }
 
         // Detect sticky header/footer bands from first changed pair (and refine safely).
-        let (cand_top, cand_bot) = detect_sticky_bands(&self.last_luma, &new_luma, fh, self.sample_w);
+        let (cand_top, cand_bot) =
+            detect_sticky_bands(&self.last_luma, &new_luma, fh, self.sample_w);
         if !self.sticky_detected {
             self.sticky_top = cand_top;
             self.sticky_bottom = cand_bot;

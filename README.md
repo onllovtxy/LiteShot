@@ -72,6 +72,12 @@ winget install --id JRSoftware.InnoSetup --exact --scope user
 
 脚本会先执行 `cargo test` 和 `cargo build --release`，再生成 `dist\LiteShot-Setup-<版本>.exe`。安装包使用固定 AppId 和原安装目录，后续版本会直接覆盖升级；运行中的程序会由 Windows Restart Manager 提示关闭，用户配置仍保存在 `%APPDATA%\LiteShot\config.json`，不会被覆盖。
 
+## 运行日志与故障排查
+
+运行日志保存在 `%APPDATA%\LiteShot\logs\liteshot.log`，单文件超过 2 MB 时会轮转到同目录的 `liteshot.prev.log`。也可以在应用的「关于」页面点击「打开日志目录」。
+
+日志会记录启动、主窗口显示/隐藏/最小化/最大化、OCR 与翻译任务结果、滚动截图会话，以及未捕获的 panic 位置与调用栈；敏感正文不会写入日志。
+
 ## License
 
 MIT

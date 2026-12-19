@@ -7,22 +7,22 @@ use windows::Win32::Graphics::Dwm::{
     DWMWA_CAPTION_COLOR, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
-use windows::Win32::UI::Controls::MARGINS;
+use windows::Win32::Graphics::Gdi::HBRUSH;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
     HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_SZ,
 };
-use windows::Win32::Graphics::Gdi::HBRUSH;
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::Threading::GetCurrentProcess;
+use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, SendInput, UnregisterHotKey, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_MOUSE,
-    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, MOUSEEVENTF_WHEEL, MOUSEINPUT,
-    VK_F1, VK_F10, VK_F11, VK_F12, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9,
-    VK_OEM_1, VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_COMMA,
-    VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_SNAPSHOT, VK_SPACE,
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, MOUSEEVENTF_WHEEL, MOUSEINPUT, VK_F1,
+    VK_F10, VK_F11, VK_F12, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_OEM_1,
+    VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_COMMA, VK_OEM_MINUS,
+    VK_OEM_PERIOD, VK_OEM_PLUS, VK_SNAPSHOT, VK_SPACE,
 };
 use windows::Win32::UI::Shell::{
     ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
@@ -133,11 +133,20 @@ const RUN_VALUE_NAME: PCWSTR = w!("LiteShot");
 pub fn is_autostart_enabled() -> bool {
     unsafe {
         let mut hkey = HKEY::default();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY_PATH, Some(0), KEY_READ, &mut hkey).is_err() {
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            RUN_KEY_PATH,
+            Some(0),
+            KEY_READ,
+            &mut hkey,
+        )
+        .is_err()
+        {
             return false;
         }
         let mut data_len = 0u32;
-        let ok = RegQueryValueExW(hkey, RUN_VALUE_NAME, None, None, None, Some(&mut data_len)).is_ok()
+        let ok = RegQueryValueExW(hkey, RUN_VALUE_NAME, None, None, None, Some(&mut data_len))
+            .is_ok()
             && data_len > 0;
         let _ = RegCloseKey(hkey);
         ok
@@ -147,9 +156,15 @@ pub fn is_autostart_enabled() -> bool {
 pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
     unsafe {
         let mut hkey = HKEY::default();
-        RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY_PATH, Some(0), KEY_SET_VALUE, &mut hkey)
-            .ok()
-            .map_err(|e| format!("打开开机启动项失败：{e}"))?;
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            RUN_KEY_PATH,
+            Some(0),
+            KEY_SET_VALUE,
+            &mut hkey,
+        )
+        .ok()
+        .map_err(|e| format!("打开开机启动项失败：{e}"))?;
         let res = if enabled {
             let exe = std::env::current_exe().map_err(|e| format!("获取程序路径失败：{e}"))?;
             let cmd = format!("\"{}\" --autostart", exe.to_string_lossy());
@@ -489,10 +504,7 @@ pub fn read_window_text(hwnd: HWND) -> String {
 pub fn set_window_text(hwnd: HWND, text: &str) {
     let w = wide_null(text);
     unsafe {
-        let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowTextW(
-            hwnd,
-            PCWSTR(w.as_ptr()),
-        );
+        let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowTextW(hwnd, PCWSTR(w.as_ptr()));
     }
 }
 
@@ -508,10 +520,25 @@ mod tests {
         assert!(parse_hotkey("PrtSc").is_some());
         assert!(parse_hotkey("").is_none());
 
-        assert_eq!(format_vk_hotkey(true, true, false, false, b'Q' as u32), Some("Ctrl+Alt+Q".to_string()));
-        assert_eq!(format_vk_hotkey(false, true, false, false, 0x70), Some("Alt+F1".to_string()));
-        assert_eq!(format_vk_hotkey(false, false, false, false, 0x70), Some("F1".to_string()));
-        assert_eq!(format_vk_hotkey(false, false, false, false, b'A' as u32), None);
-        assert_eq!(format_vk_hotkey(false, false, true, true, b'S' as u32), Some("Shift+Win+S".to_string()));
+        assert_eq!(
+            format_vk_hotkey(true, true, false, false, b'Q' as u32),
+            Some("Ctrl+Alt+Q".to_string())
+        );
+        assert_eq!(
+            format_vk_hotkey(false, true, false, false, 0x70),
+            Some("Alt+F1".to_string())
+        );
+        assert_eq!(
+            format_vk_hotkey(false, false, false, false, 0x70),
+            Some("F1".to_string())
+        );
+        assert_eq!(
+            format_vk_hotkey(false, false, false, false, b'A' as u32),
+            None
+        );
+        assert_eq!(
+            format_vk_hotkey(false, false, true, true, b'S' as u32),
+            Some("Shift+Win+S".to_string())
+        );
     }
 }

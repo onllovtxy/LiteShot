@@ -39,8 +39,14 @@ pub fn available_languages() -> Vec<OcrLangInfo> {
         let count = langs.Size().unwrap_or(0);
         for i in 0..count {
             if let Ok(lang) = langs.GetAt(i) {
-                let tag = lang.LanguageTag().map(|s| s.to_string()).unwrap_or_default();
-                let name = lang.DisplayName().map(|s| s.to_string()).unwrap_or_else(|_| tag.clone());
+                let tag = lang
+                    .LanguageTag()
+                    .map(|s| s.to_string())
+                    .unwrap_or_default();
+                let name = lang
+                    .DisplayName()
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|_| tag.clone());
                 if !tag.is_empty() {
                     list.push(OcrLangInfo {
                         tag,
@@ -71,7 +77,10 @@ fn create_engine(lang_tag: &str) -> Result<(OcrEngine, String), String> {
             let count = langs.Size().unwrap_or(0);
             for i in 0..count {
                 if let Ok(lang) = langs.GetAt(i) {
-                    let tag = lang.LanguageTag().map(|s| s.to_string()).unwrap_or_default();
+                    let tag = lang
+                        .LanguageTag()
+                        .map(|s| s.to_string())
+                        .unwrap_or_default();
                     if tag.to_ascii_lowercase().starts_with("zh") {
                         if let Ok(engine) = OcrEngine::TryCreateFromLanguage(&lang) {
                             return Ok((engine, tag));
@@ -143,10 +152,9 @@ fn recognize_chunk(
     y_offset: f32,
 ) -> Result<Vec<OcrLineItem>, String> {
     // WinRT SoftwareBitmap supports direct BGRA8 buffer creation via InMemoryRandomAccessStream + DataWriter.
-    let stream = InMemoryRandomAccessStream::new()
-        .map_err(|e| format!("创建内存流失败: {e}"))?;
-    let writer = DataWriter::CreateDataWriter(&stream)
-        .map_err(|e| format!("创建 DataWriter 失败: {e}"))?;
+    let stream = InMemoryRandomAccessStream::new().map_err(|e| format!("创建内存流失败: {e}"))?;
+    let writer =
+        DataWriter::CreateDataWriter(&stream).map_err(|e| format!("创建 DataWriter 失败: {e}"))?;
     writer
         .WriteBytes(&img.bgra)
         .map_err(|e| format!("写入像素数据失败: {e}"))?;
@@ -214,7 +222,10 @@ fn recognize_chunk(
     items.sort_by(|a, b| {
         let dy = a.rect.y - b.rect.y;
         if dy.abs() < 6.0 {
-            a.rect.x.partial_cmp(&b.rect.x).unwrap_or(std::cmp::Ordering::Equal)
+            a.rect
+                .x
+                .partial_cmp(&b.rect.x)
+                .unwrap_or(std::cmp::Ordering::Equal)
         } else {
             dy.partial_cmp(&0.0).unwrap_or(std::cmp::Ordering::Equal)
         }
@@ -269,7 +280,25 @@ pub fn join_ocr_words(words: &[String]) -> String {
         }
         if let (Some(prev_ch), Some(next_ch)) = (out.chars().last(), w.chars().next()) {
             let both_cjk = is_cjk(prev_ch) && is_cjk(next_ch);
-            let punct_glue = matches!(next_ch, '，' | '。' | '！' | '？' | '；' | '：' | '、' | '）' | '】' | '》' | '.' | ',' | '!' | '?' | ';' | ':' | ')');
+            let punct_glue = matches!(
+                next_ch,
+                '，' | '。'
+                    | '！'
+                    | '？'
+                    | '；'
+                    | '：'
+                    | '、'
+                    | '）'
+                    | '】'
+                    | '》'
+                    | '.'
+                    | ','
+                    | '!'
+                    | '?'
+                    | ';'
+                    | ':'
+                    | ')'
+            );
             let open_glue = matches!(prev_ch, '（' | '【' | '《' | '(');
             if !both_cjk && !punct_glue && !open_glue {
                 out.push(' ');

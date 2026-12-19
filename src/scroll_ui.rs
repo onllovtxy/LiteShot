@@ -1,11 +1,12 @@
 use crate::config::{AppConfig, ScrollMode};
 use crate::d2d::{
-    draw_bitmap, draw_button, draw_line, draw_text, fill_circle, fill_rect,
-    fill_round_rect, stroke_rect, stroke_round_rect, Align, BtnKind, D2dCtx, FRect, FontWeight,
+    draw_bitmap, draw_button, draw_line, draw_text, fill_circle, fill_rect, fill_round_rect,
+    stroke_rect, stroke_round_rect, Align, BtnKind, D2dCtx, FRect, FontWeight,
 };
 use crate::events::{post_event, AppEvent, WM_APP_SCROLL_UPDATE};
 use crate::icon::VecIcon;
 use crate::image_buf::{capture_rect, virtual_screen_rect, ImageBuf, ScreenRect};
+use crate::log_info;
 use crate::stitch::{StitchOutcome, StitchState};
 use crate::theme::Palette;
 use crate::win_util::{
@@ -21,8 +22,8 @@ use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreatePen, CreateSolidBrush, DeleteObject, EndPaint, InvalidateRect, SelectObject,
-    PAINTSTRUCT, PS_SOLID, Rectangle, NULL_BRUSH, GetStockObject,
+    BeginPaint, CreatePen, CreateSolidBrush, DeleteObject, EndPaint, GetStockObject,
+    InvalidateRect, Rectangle, SelectObject, NULL_BRUSH, PAINTSTRUCT, PS_SOLID,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -76,7 +77,11 @@ thread_local! {
     static SCROLL_CLASSES: RefCell<bool> = const { RefCell::new(false) };
 }
 
-pub fn start_scroll_session(cfg: AppConfig, first: ImageBuf, rect: ScreenRect) -> Result<(), String> {
+pub fn start_scroll_session(
+    cfg: AppConfig,
+    first: ImageBuf,
+    rect: ScreenRect,
+) -> Result<(), String> {
     close_scroll_session();
 
     SCROLL_CLASSES.with(|init| {
@@ -96,6 +101,11 @@ pub fn start_scroll_session(cfg: AppConfig, first: ImageBuf, rect: ScreenRect) -
         "请在选区内向下滚动".to_string()
     };
 
+    log_info!(
+        "scroll session start rect={}x{} auto_mode={auto_mode}",
+        rect.w,
+        rect.h
+    );
     let shared = Arc::new(Mutex::new(SharedScroll {
         stitch: StitchState::new(first),
         auto_mode,
@@ -173,7 +183,9 @@ pub fn start_scroll_session(cfg: AppConfig, first: ImageBuf, rect: ScreenRect) -
     } else {
         (rect.x - pw - 12).max(vrect.x + 8)
     };
-    let py = rect.y.clamp(vrect.y + 8, (vrect.bottom() - ph - 8).max(vrect.y + 8));
+    let py = rect
+        .y
+        .clamp(vrect.y + 8, (vrect.bottom() - ph - 8).max(vrect.y + 8));
 
     let preview_hwnd = unsafe {
         CreateWindowExW(
@@ -220,7 +232,18 @@ pub fn start_scroll_session(cfg: AppConfig, first: ImageBuf, rect: ScreenRect) -
 
     unsafe {
         for h in [frame_hwnd, bar_hwnd, preview_hwnd] {
-            let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_SHOWWINDOW | windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE | windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE);
+            let _ = SetWindowPos(
+                h,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOACTIVATE
+                    | SWP_SHOWWINDOW
+                    | windows::Win32::UI::WindowsAndMessaging::SWP_NOMOVE
+                    | windows::Win32::UI::WindowsAndMessaging::SWP_NOSIZE,
+            );
             let _ = ShowWindow(h, SW_SHOW);
             let _ = InvalidateRect(Some(h), None, false);
         }
@@ -275,7 +298,11 @@ pub fn start_scroll_session(cfg: AppConfig, first: ImageBuf, rect: ScreenRect) -
                             g.stopped_bottom = false;
                             g.status_text = format!(
                                 "{} · {} 帧",
-                                if g.auto_mode { "自动滚动中" } else { "手动监听中" },
+                                if g.auto_mode {
+                                    "自动滚动中"
+                                } else {
+                                    "手动监听中"
+                                },
                                 g.stitch.frame_count
                             );
                             notify = true;
@@ -330,6 +357,7 @@ pub fn start_scroll_session(cfg: AppConfig, first: ImageBuf, rect: ScreenRect) -
 pub fn close_scroll_session() {
     let sess = SCROLL_SESS.with(|slot| slot.borrow_mut().take());
     if let Some(s) = sess {
+        log_info!("scroll session close");
         s.stop_flag.store(true, Ordering::Relaxed);
         unsafe {
             let _ = DestroyWindow(s.frame_hwnd);
@@ -366,7 +394,11 @@ fn finish_with_action(btn: CtrlBtn) {
                     g.status_text = if g.paused {
                         "已暂停".to_string()
                     } else {
-                        if g.auto_mode { "自动滚动中".to_string() } else { "手动监听中".to_string() }
+                        if g.auto_mode {
+                            "自动滚动中".to_string()
+                        } else {
+                            "手动监听中".to_string()
+                        }
                     };
                 }
                 unsafe {
@@ -399,12 +431,7 @@ fn finish_with_action(btn: CtrlBtn) {
     }
 }
 
-extern "system" fn frame_wnd_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+extern "system" fn frame_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => {
@@ -467,7 +494,12 @@ fn paint_bar(sess: &mut ScrollSession) {
 
     unsafe { rt.BeginDraw() };
     fill_rect(rt, FRect::new(0.0, 0.0, w as f32, h as f32), p.bg_elevated);
-    stroke_rect(rt, FRect::new(0.5, 0.5, w as f32 - 1.0, h as f32 - 1.0), p.border, 1.0);
+    stroke_rect(
+        rt,
+        FRect::new(0.5, 0.5, w as f32 - 1.0, h as f32 - 1.0),
+        p.border,
+        1.0,
+    );
 
     // Status dot + dimension badge
     let dot_color = if stopped_bottom {
@@ -502,20 +534,58 @@ fn paint_bar(sess: &mut ScrollSession) {
             56.0 * s,
             if auto_mode { "自动" } else { "手动" },
             None,
-            if auto_mode { BtnKind::ActiveSoft } else { BtnKind::Default },
+            if auto_mode {
+                BtnKind::ActiveSoft
+            } else {
+                BtnKind::Default
+            },
         ),
         (
             CtrlBtn::PauseResume,
             32.0 * s,
             "",
-            Some(if paused { VecIcon::Play } else { VecIcon::Pause }),
+            Some(if paused {
+                VecIcon::Play
+            } else {
+                VecIcon::Pause
+            }),
             BtnKind::Default,
         ),
-        (CtrlBtn::Ocr, 56.0 * s, "文字", Some(VecIcon::Ocr), BtnKind::Ghost),
-        (CtrlBtn::Translate, 56.0 * s, "翻译", Some(VecIcon::Translate), BtnKind::Ghost),
-        (CtrlBtn::Save, 32.0 * s, "", Some(VecIcon::Save), BtnKind::Ghost),
-        (CtrlBtn::Cancel, 32.0 * s, "", Some(VecIcon::Close), BtnKind::Danger),
-        (CtrlBtn::FinishCopy, 86.0 * s, "完成复制", Some(VecIcon::Check), BtnKind::Primary),
+        (
+            CtrlBtn::Ocr,
+            56.0 * s,
+            "文字",
+            Some(VecIcon::Ocr),
+            BtnKind::Ghost,
+        ),
+        (
+            CtrlBtn::Translate,
+            56.0 * s,
+            "翻译",
+            Some(VecIcon::Translate),
+            BtnKind::Ghost,
+        ),
+        (
+            CtrlBtn::Save,
+            32.0 * s,
+            "",
+            Some(VecIcon::Save),
+            BtnKind::Ghost,
+        ),
+        (
+            CtrlBtn::Cancel,
+            32.0 * s,
+            "",
+            Some(VecIcon::Close),
+            BtnKind::Danger,
+        ),
+        (
+            CtrlBtn::FinishCopy,
+            86.0 * s,
+            "完成复制",
+            Some(VecIcon::Check),
+            BtnKind::Primary,
+        ),
     ];
 
     sess.bar_btns.clear();
@@ -577,7 +647,12 @@ fn paint_preview(sess: &mut ScrollSession) {
 
     unsafe { rt.BeginDraw() };
     fill_rect(rt, FRect::new(0.0, 0.0, w as f32, h as f32), p.bg_elevated);
-    stroke_rect(rt, FRect::new(0.5, 0.5, w as f32 - 1.0, h as f32 - 1.0), p.border, 1.0);
+    stroke_rect(
+        rt,
+        FRect::new(0.5, 0.5, w as f32 - 1.0, h as f32 - 1.0),
+        p.border,
+        1.0,
+    );
 
     draw_text(
         &sess.preview_d2d,
@@ -590,9 +665,22 @@ fn paint_preview(sess: &mut ScrollSession) {
         Align::Left,
         false,
     );
-    draw_line(rt, 0.0, header_h, w as f32, header_h, p.border_secondary, 1.0);
+    draw_line(
+        rt,
+        0.0,
+        header_h,
+        w as f32,
+        header_h,
+        p.border_secondary,
+        1.0,
+    );
 
-    let body = FRect::new(8.0 * s, header_h + 6.0 * s, w as f32 - 16.0 * s, h as f32 - header_h - footer_h - 12.0 * s);
+    let body = FRect::new(
+        8.0 * s,
+        header_h + 6.0 * s,
+        w as f32 - 16.0 * s,
+        h as f32 - header_h - footer_h - 12.0 * s,
+    );
     fill_round_rect(rt, body, 4.0 * s, p.bg_layout);
 
     if let Some(bmp) = &sess.preview_bmp {
@@ -636,12 +724,25 @@ fn paint_preview(sess: &mut ScrollSession) {
     }
     stroke_round_rect(rt, body, 4.0 * s, p.border_secondary, 1.0);
 
-    draw_line(rt, 0.0, h as f32 - footer_h, w as f32, h as f32 - footer_h, p.border_secondary, 1.0);
+    draw_line(
+        rt,
+        0.0,
+        h as f32 - footer_h,
+        w as f32,
+        h as f32 - footer_h,
+        p.border_secondary,
+        1.0,
+    );
     draw_text(
         &sess.preview_d2d,
         rt,
         &dims_txt,
-        FRect::new(8.0 * s, h as f32 - footer_h + 2.0 * s, w as f32 - 16.0 * s, 18.0 * s),
+        FRect::new(
+            8.0 * s,
+            h as f32 - footer_h + 2.0 * s,
+            w as f32 - 16.0 * s,
+            18.0 * s,
+        ),
         10.5 * s,
         FontWeight::SemiBold,
         p.text,
@@ -652,7 +753,12 @@ fn paint_preview(sess: &mut ScrollSession) {
         &sess.preview_d2d,
         rt,
         &status_txt,
-        FRect::new(6.0 * s, h as f32 - footer_h + 19.0 * s, w as f32 - 12.0 * s, 18.0 * s),
+        FRect::new(
+            6.0 * s,
+            h as f32 - footer_h + 19.0 * s,
+            w as f32 - 12.0 * s,
+            18.0 * s,
+        ),
         9.5 * s,
         FontWeight::Normal,
         p.text_muted,
@@ -663,12 +769,7 @@ fn paint_preview(sess: &mut ScrollSession) {
     let _ = unsafe { rt.EndDraw(None, None) };
 }
 
-extern "system" fn bar_wnd_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+extern "system" fn bar_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_ERASEBKGND => LRESULT(1),
         WM_APP_SCROLL_UPDATE => {

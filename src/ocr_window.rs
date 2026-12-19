@@ -12,14 +12,15 @@ use crate::win_util::{
     dpi_scale_for_window, enable_dark_titlebar, enable_rounded_corners,
     register_window_class_default, set_window_text,
 };
+use crate::{log_info, log_warn};
 use std::cell::RefCell;
 use std::thread;
 use windows::core::w;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, InvalidateRect,
-    SetBkColor, SetTextColor, HBRUSH, HDC, PAINTSTRUCT,
+    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, InvalidateRect, SetBkColor,
+    SetTextColor, HBRUSH, HDC, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -113,8 +114,18 @@ pub fn open_ocr_window(cfg: AppConfig, image: ImageBuf) -> Result<(), String> {
     crate::win_util::set_caption_color(hwnd, palette.bg_container.to_colorref());
     if let Some(ic) = create_app_hicon(32) {
         unsafe {
-            SendMessageW(hwnd, windows::Win32::UI::WindowsAndMessaging::WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(ic.0 as isize)));
-            SendMessageW(hwnd, windows::Win32::UI::WindowsAndMessaging::WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(ic.0 as isize)));
+            SendMessageW(
+                hwnd,
+                windows::Win32::UI::WindowsAndMessaging::WM_SETICON,
+                Some(WPARAM(ICON_BIG as usize)),
+                Some(LPARAM(ic.0 as isize)),
+            );
+            SendMessageW(
+                hwnd,
+                windows::Win32::UI::WindowsAndMessaging::WM_SETICON,
+                Some(WPARAM(ICON_SMALL as usize)),
+                Some(LPARAM(ic.0 as isize)),
+            );
         }
     }
 
@@ -161,7 +172,12 @@ pub fn open_ocr_window(cfg: AppConfig, image: ImageBuf) -> Result<(), String> {
         )
     };
     unsafe {
-        SendMessageW(edit_hwnd, WM_SETFONT, Some(WPARAM(edit_font.0 as usize)), Some(LPARAM(1)));
+        SendMessageW(
+            edit_hwnd,
+            WM_SETFONT,
+            Some(WPARAM(edit_font.0 as usize)),
+            Some(LPARAM(1)),
+        );
     }
     let edit_bg_brush = unsafe { CreateSolidBrush(COLORREF(palette.bg_container.to_colorref())) };
 
@@ -202,6 +218,7 @@ pub fn open_ocr_window(cfg: AppConfig, image: ImageBuf) -> Result<(), String> {
         });
     });
 
+    log_info!("ocr window created");
     layout_children();
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -215,48 +232,87 @@ pub fn open_ocr_window(cfg: AppConfig, image: ImageBuf) -> Result<(), String> {
 pub fn close_ocr_window() {
     let st = OCR_WIN.with(|slot| slot.borrow_mut().take());
     if let Some(s) = st {
+        log_info!("ocr window close");
         unsafe {
+            let _ = DestroyWindow(s.hwnd);
             let _ = DeleteObject(s.edit_bg_brush.into());
             let _ = DeleteObject(s.edit_font.into());
-            let _ = DestroyWindow(s.hwnd);
         }
     }
 }
 
 pub fn update_ocr_theme(cfg: &AppConfig) {
-    OCR_WIN.with(|slot| {
-        if let Some(s) = slot.borrow_mut().as_mut() {
-            s.cfg = cfg.clone();
-            s.palette = Palette::from_config(cfg.theme, cfg.accent);
-            unsafe {
-                let _ = DeleteObject(s.edit_bg_brush.into());
-                s.edit_bg_brush = CreateSolidBrush(COLORREF(s.palette.bg_container.to_colorref()));
-                enable_dark_titlebar(s.hwnd, s.palette.is_dark);
-                crate::win_util::set_caption_color(s.hwnd, s.palette.bg_container.to_colorref());
-                let _ = InvalidateRect(Some(s.hwnd), None, true);
-                let _ = InvalidateRect(Some(s.edit_hwnd), None, true);
-            }
-        }
+    let info = OCR_WIN.with(|slot| {
+        let mut guard = slot.borrow_mut();
+        let s = guard.as_mut()?;
+        s.cfg = cfg.clone();
+        s.palette = Palette::from_config(cfg.theme, cfg.accent);
+        Some((
+            s.hwnd,
+            s.edit_hwnd,
+            s.edit_bg_brush,
+            s.palette.is_dark,
+            s.palette.bg_container.to_colorref(),
+        ))
     });
+    if let Some((hwnd, edit_hwnd, old_brush, is_dark, bg_color)) = info {
+        let new_brush = unsafe { CreateSolidBrush(COLORREF(bg_color)) };
+        OCR_WIN.with(|slot| {
+            if let Some(s) = slot.borrow_mut().as_mut() {
+                s.edit_bg_brush = new_brush;
+            }
+        });
+        unsafe {
+            let _ = DeleteObject(old_brush.into());
+            enable_dark_titlebar(hwnd, is_dark);
+            crate::win_util::set_caption_color(hwnd, bg_color);
+            let _ = InvalidateRect(Some(hwnd), None, true);
+            let _ = InvalidateRect(Some(edit_hwnd), None, true);
+        }
+    }
 }
 
 fn trigger_ocr() {
     let job = OCR_WIN.with(|slot| {
-        let mut g = slot.borrow_mut();
-        let s = g.as_mut()?;
+        let mut guard = slot.borrow_mut();
+        let s = guard.as_mut()?;
         s.seq += 1;
         s.loading = true;
         s.status_text = "识别中".to_string();
-        set_window_text(s.edit_hwnd, "");
-        unsafe {
-            let _ = InvalidateRect(Some(s.hwnd), None, false);
-        }
-        Some((s.hwnd.0 as isize, s.seq, s.image.clone(), s.selected_lang.clone()))
+        Some((
+            s.hwnd.0 as isize,
+            s.seq,
+            s.image.clone(),
+            s.selected_lang.clone(),
+            s.hwnd,
+            s.edit_hwnd,
+        ))
     });
 
-    if let Some((hwnd_raw, seq, img, lang)) = job {
+    if let Some((hwnd_raw, seq, img, lang, win_hwnd, edit_hwnd)) = job {
+        set_window_text(edit_hwnd, "");
+        log_info!(
+            "ocr job start seq={} lang={} image={}x{}",
+            seq,
+            lang,
+            img.width,
+            img.height
+        );
+        unsafe {
+            let _ = InvalidateRect(Some(win_hwnd), None, false);
+        }
         thread::spawn(move || {
             let res = recognize_image(&img, &lang);
+            match &res {
+                Ok(out) => log_info!(
+                    "ocr job ok seq={} lang={} lines={} chars={}",
+                    seq,
+                    out.language,
+                    out.lines.len(),
+                    out.text.chars().count()
+                ),
+                Err(err) => log_warn!("ocr job failed seq={} err={}", seq, err),
+            }
             let boxed = Box::new(OcrDoneMsg { seq, result: res });
             let ptr = Box::into_raw(boxed);
             unsafe {
@@ -276,9 +332,9 @@ fn trigger_ocr() {
 }
 
 fn layout_children() {
-    OCR_WIN.with(|slot| {
-        let mut g = slot.borrow_mut();
-        let Some(s) = g.as_mut() else { return };
+    let layout = OCR_WIN.with(|slot| {
+        let guard = slot.borrow();
+        let s = guard.as_ref()?;
         let w = s.size.0 as f32;
         let h = s.size.1 as f32;
         let sc = s.scale;
@@ -289,17 +345,27 @@ fn layout_children() {
         let left_w = ((w - pad * 2.0 - gap) * 0.52).max(160.0);
         let right_x = pad + left_w + gap;
         let right_w = (w - right_x - pad).max(160.0);
-        s.img_panel_rect = FRect::new(pad, top_h + pad, left_w, inner_h);
 
         let edit_hdr = 34.0 * sc;
         let ex = (right_x + 12.0 * sc) as i32;
         let ey = (top_h + pad + edit_hdr + 6.0 * sc) as i32;
         let ew = (right_w - 24.0 * sc).max(60.0) as i32;
         let eh = (inner_h - edit_hdr - 18.0 * sc).max(60.0) as i32;
-        unsafe {
-            let _ = SetWindowPos(s.edit_hwnd, None, ex, ey, ew, eh, windows::Win32::UI::WindowsAndMessaging::SWP_NOZORDER);
-        }
+        Some((s.edit_hwnd, ex, ey, ew, eh))
     });
+    if let Some((edit_hwnd, ex, ey, ew, eh)) = layout {
+        unsafe {
+            let _ = SetWindowPos(
+                edit_hwnd,
+                None,
+                ex,
+                ey,
+                ew,
+                eh,
+                windows::Win32::UI::WindowsAndMessaging::SWP_NOZORDER,
+            );
+        }
+    }
 }
 
 fn paint_ocr(s: &mut OcrState) {
@@ -358,17 +424,47 @@ fn paint_ocr(s: &mut OcrState) {
     let mut rx = w as f32 - pad;
 
     let copy_r = FRect::new(rx - 94.0 * sc, by, 94.0 * sc, bh);
-    draw_button(&s.d2d, rt, &p, copy_r, "复制全部", Some(VecIcon::Copy), BtnKind::Primary, s.hovered_btn == Some(OcrBtn::CopyAll), sc);
+    draw_button(
+        &s.d2d,
+        rt,
+        &p,
+        copy_r,
+        "复制全部",
+        Some(VecIcon::Copy),
+        BtnKind::Primary,
+        s.hovered_btn == Some(OcrBtn::CopyAll),
+        sc,
+    );
     s.btn_rects.push((OcrBtn::CopyAll, copy_r));
     rx = copy_r.x - 8.0 * sc;
 
     let tr_r = FRect::new(rx - 76.0 * sc, by, 76.0 * sc, bh);
-    draw_button(&s.d2d, rt, &p, tr_r, "翻译", Some(VecIcon::Translate), BtnKind::Default, s.hovered_btn == Some(OcrBtn::Translate), sc);
+    draw_button(
+        &s.d2d,
+        rt,
+        &p,
+        tr_r,
+        "翻译",
+        Some(VecIcon::Translate),
+        BtnKind::Default,
+        s.hovered_btn == Some(OcrBtn::Translate),
+        sc,
+    );
     s.btn_rects.push((OcrBtn::Translate, tr_r));
     rx = tr_r.x - 8.0 * sc;
 
     let re_r = FRect::new(rx - 90.0 * sc, by, 90.0 * sc, bh);
-    draw_button(&s.d2d, rt, &p, re_r, "重新识别", Some(VecIcon::Refresh), BtnKind::Default, s.hovered_btn == Some(OcrBtn::Retry), sc);
+    draw_button(
+        &s.d2d,
+        rt,
+        &p,
+        re_r,
+        "重新识别",
+        Some(VecIcon::Refresh),
+        BtnKind::Default,
+        s.hovered_btn == Some(OcrBtn::Retry),
+        sc,
+    );
     s.btn_rects.push((OcrBtn::Retry, re_r));
     rx = re_r.x - 8.0 * sc;
 
@@ -381,9 +477,23 @@ fn paint_ocr(s: &mut OcrState) {
     } else {
         s.selected_lang.as_str()
     };
-    let lang_w = (s.d2d.measure_text_width(lang_label, 12.5 * sc, FontWeight::Medium) + 34.0 * sc).max(106.0 * sc);
+    let lang_w = (s
+        .d2d
+        .measure_text_width(lang_label, 12.5 * sc, FontWeight::Medium)
+        + 34.0 * sc)
+        .max(106.0 * sc);
     let lang_r = FRect::new(rx - lang_w, by, lang_w, bh);
-    draw_button(&s.d2d, rt, &p, lang_r, lang_label, Some(VecIcon::ChevronDown), BtnKind::Default, s.hovered_btn == Some(OcrBtn::LangSelect), sc);
+    draw_button(
+        &s.d2d,
+        rt,
+        &p,
+        lang_r,
+        lang_label,
+        Some(VecIcon::ChevronDown),
+        BtnKind::Default,
+        s.hovered_btn == Some(OcrBtn::LangSelect),
+        sc,
+    );
     s.btn_rects.push((OcrBtn::LangSelect, lang_r));
 
     // Left image preview card with interactive OCR line bounding boxes
@@ -418,10 +528,20 @@ fn paint_ocr(s: &mut OcrState) {
                 if ly + lh < inner.y || ly > inner.y + inner.h {
                     continue;
                 }
-                let lr = FRect::new(lx, ly.max(inner.y), lw, lh.min(inner.y + inner.h - ly.max(inner.y)));
+                let lr = FRect::new(
+                    lx,
+                    ly.max(inner.y),
+                    lw,
+                    lh.min(inner.y + inner.h - ly.max(inner.y)),
+                );
                 let hov = s.hovered_line == Some(idx);
                 fill_rect(rt, lr, p.primary.with_alpha(if hov { 72 } else { 22 }));
-                stroke_rect(rt, lr, p.primary.with_alpha(if hov { 230 } else { 110 }), if hov { 1.5 } else { 1.0 });
+                stroke_rect(
+                    rt,
+                    lr,
+                    p.primary.with_alpha(if hov { 230 } else { 110 }),
+                    if hov { 1.5 } else { 1.0 },
+                );
             }
         } else {
             s.img_scroll_y = 0.0;
@@ -439,7 +559,12 @@ fn paint_ocr(s: &mut OcrState) {
                 );
                 let hov = s.hovered_line == Some(idx);
                 fill_rect(rt, lr, p.primary.with_alpha(if hov { 72 } else { 24 }));
-                stroke_rect(rt, lr, p.primary.with_alpha(if hov { 230 } else { 115 }), if hov { 1.5 } else { 1.0 });
+                stroke_rect(
+                    rt,
+                    lr,
+                    p.primary.with_alpha(if hov { 230 } else { 115 }),
+                    if hov { 1.5 } else { 1.0 },
+                );
             }
         }
     }
@@ -454,14 +579,27 @@ fn paint_ocr(s: &mut OcrState) {
         &s.d2d,
         rt,
         "识别结果",
-        FRect::new(right_x + 14.0 * sc, right_card.y + 4.0 * sc, right_w - 28.0 * sc, 28.0 * sc),
+        FRect::new(
+            right_x + 14.0 * sc,
+            right_card.y + 4.0 * sc,
+            right_w - 28.0 * sc,
+            28.0 * sc,
+        ),
         11.5 * sc,
         FontWeight::Medium,
         p.text_muted,
         Align::Left,
         false,
     );
-    draw_line(rt, right_x, right_card.y + 34.0 * sc, right_x + right_w, right_card.y + 34.0 * sc, p.border_secondary, 1.0);
+    draw_line(
+        rt,
+        right_x,
+        right_card.y + 34.0 * sc,
+        right_x + right_w,
+        right_card.y + 34.0 * sc,
+        p.border_secondary,
+        1.0,
+    );
 
     let _ = unsafe { rt.EndDraw(None, None) };
 }
@@ -469,25 +607,26 @@ fn paint_ocr(s: &mut OcrState) {
 fn handle_btn(btn: OcrBtn) {
     match btn {
         OcrBtn::CopyAll => {
-            OCR_WIN.with(|slot| {
-                if let Some(s) = slot.borrow_mut().as_mut() {
-                    let txt = crate::win_util::read_window_text(s.edit_hwnd);
-                    let _ = copy_text_to_clipboard(&txt);
-                    s.copied_tip = Some(("已复制全部文本".to_string(), std::time::Instant::now()));
-                    unsafe {
-                        let _ = InvalidateRect(Some(s.hwnd), None, false);
+            let info = OCR_WIN.with(|slot| slot.borrow().as_ref().map(|s| (s.hwnd, s.edit_hwnd)));
+            if let Some((hwnd, edit_hwnd)) = info {
+                let txt = crate::win_util::read_window_text(edit_hwnd);
+                let _ = copy_text_to_clipboard(&txt);
+                OCR_WIN.with(|slot| {
+                    if let Some(s) = slot.borrow_mut().as_mut() {
+                        s.copied_tip =
+                            Some(("已复制全部文本".to_string(), std::time::Instant::now()));
                     }
+                });
+                unsafe {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
                 }
-            });
+            }
         }
         OcrBtn::Translate => {
-            let txt = OCR_WIN.with(|slot| {
-                slot.borrow()
-                    .as_ref()
-                    .map(|s| crate::win_util::read_window_text(s.edit_hwnd))
-            });
-            if let Some(t) = txt {
-                post_event(AppEvent::OpenTranslateText(t));
+            let edit_hwnd = OCR_WIN.with(|slot| slot.borrow().as_ref().map(|s| s.edit_hwnd));
+            if let Some(edit_hwnd) = edit_hwnd {
+                let txt = crate::win_util::read_window_text(edit_hwnd);
+                post_event(AppEvent::OpenTranslateText(txt));
             }
         }
         OcrBtn::Retry => trigger_ocr(),
@@ -495,7 +634,11 @@ fn handle_btn(btn: OcrBtn) {
             let menu_info = OCR_WIN.with(|slot| {
                 let g = slot.borrow();
                 let s = g.as_ref()?;
-                let r = s.btn_rects.iter().find(|(b, _)| *b == OcrBtn::LangSelect)?.1;
+                let r = s
+                    .btn_rects
+                    .iter()
+                    .find(|(b, _)| *b == OcrBtn::LangSelect)?
+                    .1;
                 Some((s.hwnd, s.langs.clone(), r))
             });
             if let Some((hwnd, langs, r)) = menu_info {
@@ -505,14 +648,28 @@ fn handle_btn(btn: OcrBtn) {
                         for (i, l) in langs.iter().enumerate() {
                             let label = format!("{} ({})", l.display_name, l.tag);
                             let wlabel = crate::win_util::wide_null(&label);
-                            let _ = AppendMenuW(menu, MF_STRING, i + 2, windows::core::PCWSTR(wlabel.as_ptr()));
+                            let _ = AppendMenuW(
+                                menu,
+                                MF_STRING,
+                                i + 2,
+                                windows::core::PCWSTR(wlabel.as_ptr()),
+                            );
                         }
                         let mut pt = windows::Win32::Foundation::POINT {
                             x: r.x as i32,
                             y: (r.y + r.h + 4.0) as i32,
                         };
                         let _ = windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut pt);
-                        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, pt.x, pt.y, None, hwnd, None).0;
+                        let cmd = TrackPopupMenu(
+                            menu,
+                            TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
+                            pt.x,
+                            pt.y,
+                            None,
+                            hwnd,
+                            None,
+                        )
+                        .0;
                         let _ = DestroyMenu(menu);
                         if cmd == 1 {
                             OCR_WIN.with(|slot| {
@@ -539,12 +696,7 @@ fn handle_btn(btn: OcrBtn) {
     }
 }
 
-extern "system" fn ocr_wnd_proc(
-    hwnd: HWND,
-    msg: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
+extern "system" fn ocr_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_ERASEBKGND => LRESULT(1),
         WM_GETMINMAXINFO => {
@@ -587,34 +739,43 @@ extern "system" fn ocr_wnd_proc(
         }
         WM_APP_OCR_DONE => {
             let msg_box = unsafe { Box::from_raw(lparam.0 as *mut OcrDoneMsg) };
-            OCR_WIN.with(|slot| {
-                if let Some(s) = slot.borrow_mut().as_mut() {
-                    if msg_box.seq != s.seq {
-                        return;
+            let OcrDoneMsg {
+                seq: msg_seq,
+                result: msg_result,
+            } = *msg_box;
+            let applied = OCR_WIN.with(|slot| {
+                let mut guard = slot.borrow_mut();
+                let s = guard.as_mut()?;
+                if msg_seq != s.seq {
+                    return None;
+                }
+                s.loading = false;
+                match msg_result {
+                    Ok(out) => {
+                        let chars = out.text.chars().count();
+                        let lines_cnt = out.lines.len();
+                        s.status_text = if lines_cnt == 0 {
+                            "未检测到文字".to_string()
+                        } else {
+                            format!("{lines_cnt} 行，{chars} 字（{}）", out.language)
+                        };
+                        s.lines = out.lines;
+                        Some((s.edit_hwnd, Some(out.text.replace('\n', "\r\n"))))
                     }
-                    s.loading = false;
-                    match msg_box.result {
-                        Ok(out) => {
-                            let chars = out.text.chars().count();
-                            let lines_cnt = out.lines.len();
-                            s.status_text = if lines_cnt == 0 {
-                                "未检测到文字".to_string()
-                            } else {
-                                format!("{lines_cnt} 行，{chars} 字（{}）", out.language)
-                            };
-                            let crlf = out.text.replace('\n', "\r\n");
-                            set_window_text(s.edit_hwnd, &crlf);
-                            s.lines = out.lines;
-                        }
-                        Err(err) => {
-                            s.status_text = err;
-                        }
-                    }
-                    unsafe {
-                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    Err(err) => {
+                        s.status_text = err;
+                        Some((s.edit_hwnd, None))
                     }
                 }
             });
+            if let Some((edit_hwnd, text_opt)) = applied {
+                if let Some(text) = text_opt {
+                    set_window_text(edit_hwnd, &text);
+                }
+                unsafe {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+            }
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
@@ -671,19 +832,27 @@ extern "system" fn ocr_wnd_proc(
             if let Some(b) = btn_hit {
                 handle_btn(b);
             } else {
-                OCR_WIN.with(|slot| {
-                    if let Some(s) = slot.borrow_mut().as_mut() {
-                        if let Some(idx) = s.hovered_line {
-                            if let Some(line) = s.lines.get(idx) {
-                                let _ = copy_text_to_clipboard(&line.text);
-                                s.copied_tip = Some((format!("已复制：{}", truncate_chars(&line.text, 16)), std::time::Instant::now()));
-                                unsafe {
-                                    let _ = InvalidateRect(Some(hwnd), None, false);
-                                }
-                            }
-                        }
-                    }
+                let copied = OCR_WIN.with(|slot| {
+                    let guard = slot.borrow();
+                    let s = guard.as_ref()?;
+                    let idx = s.hovered_line?;
+                    let line = s.lines.get(idx)?;
+                    Some((s.hwnd, line.text.clone()))
                 });
+                if let Some((win_hwnd, text)) = copied {
+                    let _ = copy_text_to_clipboard(&text);
+                    OCR_WIN.with(|slot| {
+                        if let Some(s) = slot.borrow_mut().as_mut() {
+                            s.copied_tip = Some((
+                                format!("已复制：{}", truncate_chars(&text, 16)),
+                                std::time::Instant::now(),
+                            ));
+                        }
+                    });
+                    unsafe {
+                        let _ = InvalidateRect(Some(win_hwnd), None, false);
+                    }
+                }
             }
             LRESULT(0)
         }

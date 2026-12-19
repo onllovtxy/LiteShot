@@ -171,8 +171,10 @@ impl ImageBuf {
                 let oi = ((dy * dst_w + dx) * 4) as usize;
 
                 for c in 0..4 {
-                    let top = self.bgra[i00 + c] as f32 * (1.0 - fx) + self.bgra[i10 + c] as f32 * fx;
-                    let bot = self.bgra[i01 + c] as f32 * (1.0 - fx) + self.bgra[i11 + c] as f32 * fx;
+                    let top =
+                        self.bgra[i00 + c] as f32 * (1.0 - fx) + self.bgra[i10 + c] as f32 * fx;
+                    let bot =
+                        self.bgra[i01 + c] as f32 * (1.0 - fx) + self.bgra[i11 + c] as f32 * fx;
                     out[oi + c] = (top * (1.0 - fy) + bot * fy).round().clamp(0.0, 255.0) as u8;
                 }
             }

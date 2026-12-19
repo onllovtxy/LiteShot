@@ -6,9 +6,7 @@ use crate::d2d::{
 };
 use crate::events::{post_event, AppEvent, CaptureMode};
 use crate::icon::VecIcon;
-use crate::image_buf::{
-    capture_virtual_screen, copy_text_to_clipboard, ImageBuf, ScreenRect,
-};
+use crate::image_buf::{capture_virtual_screen, copy_text_to_clipboard, ImageBuf, ScreenRect};
 use crate::theme::{Palette, Rgba};
 use crate::win_util::{
     collect_window_rects, cursor_screen_pos, dpi_scale_for_window, register_window_class,
@@ -87,10 +85,28 @@ fn reset_annotation_state(draw_tool: &mut DrawTool, annotations: &mut Vec<Annota
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DragKind {
     None,
-    Creating { start_x: i32, start_y: i32 },
-    Moving { start_x: i32, start_y: i32, orig: ScreenRect },
-    Resizing { handle: usize, start_x: i32, start_y: i32, orig: ScreenRect },
-    Annotating { kind: DrawTool, start_x: i32, start_y: i32, cur_x: i32, cur_y: i32 },
+    Creating {
+        start_x: i32,
+        start_y: i32,
+    },
+    Moving {
+        start_x: i32,
+        start_y: i32,
+        orig: ScreenRect,
+    },
+    Resizing {
+        handle: usize,
+        start_x: i32,
+        start_y: i32,
+        orig: ScreenRect,
+    },
+    Annotating {
+        kind: DrawTool,
+        start_x: i32,
+        start_y: i32,
+        cur_x: i32,
+        cur_y: i32,
+    },
 }
 
 struct OverlayState {
@@ -214,9 +230,7 @@ pub fn start_overlay(cfg: AppConfig, mode: CaptureMode) -> Result<(), String> {
 }
 
 pub fn close_overlay() {
-    let hwnd = OVERLAY.with(|slot| {
-        slot.borrow_mut().take().map(|s| s.hwnd)
-    });
+    let hwnd = OVERLAY.with(|slot| slot.borrow_mut().take().map(|s| s.hwnd));
     if let Some(h) = hwnd {
         unsafe {
             let _ = DestroyWindow(h);
@@ -265,7 +279,13 @@ fn hit_test_handle(r: ScreenRect, x: i32, y: i32) -> Option<usize> {
     None
 }
 
-fn apply_resize(orig: ScreenRect, handle: usize, dx: i32, dy: i32, bounds: ScreenRect) -> ScreenRect {
+fn apply_resize(
+    orig: ScreenRect,
+    handle: usize,
+    dx: i32,
+    dy: i32,
+    bounds: ScreenRect,
+) -> ScreenRect {
     let mut l = orig.x;
     let mut t = orig.y;
     let mut r = orig.right();
@@ -304,7 +324,12 @@ fn apply_resize(orig: ScreenRect, handle: usize, dx: i32, dy: i32, bounds: Scree
     ScreenRect::from_points(l, t, r, b).clamp_to(bounds)
 }
 
-fn compute_toolbar_layout(sel: ScreenRect, vrect: ScreenRect, scale: f32, has_undo: bool) -> (FRect, Vec<(ToolbarAction, FRect)>) {
+fn compute_toolbar_layout(
+    sel: ScreenRect,
+    vrect: ScreenRect,
+    scale: f32,
+    has_undo: bool,
+) -> (FRect, Vec<(ToolbarAction, FRect)>) {
     let btn_h = 30.0 * scale;
     let pad_x = 8.0 * scale;
     let pad_y = 6.0 * scale;
@@ -449,17 +474,28 @@ fn dispatch_action(action: ToolbarAction) {
         let guard = slot.borrow();
         let st = guard.as_ref()?;
         if action == ToolbarAction::Cancel {
-            return Some((ToolbarAction::Cancel, None, ScreenRect { x: 0, y: 0, w: 0, h: 0 }, st.mode));
+            return Some((
+                ToolbarAction::Cancel,
+                None,
+                ScreenRect {
+                    x: 0,
+                    y: 0,
+                    w: 0,
+                    h: 0,
+                },
+                st.mode,
+            ));
         }
         let sel = st.selection?;
         if sel.w < 4 || sel.h < 4 {
             return None;
         }
-        let mut cropped = st
-            .screen_img
-            .crop(sel.x as u32, sel.y as u32, sel.w as u32, sel.h as u32);
+        let mut cropped =
+            st.screen_img
+                .crop(sel.x as u32, sel.y as u32, sel.w as u32, sel.h as u32);
         // Bake annotations onto Copy/Save only; OCR, Translate, and scrolling capture use clean source pixels.
-        if matches!(action, ToolbarAction::Copy | ToolbarAction::Save) && !st.annotations.is_empty() {
+        if matches!(action, ToolbarAction::Copy | ToolbarAction::Save) && !st.annotations.is_empty()
+        {
             bake_annotations(&mut cropped, sel, &st.annotations);
         }
         let global_rect = ScreenRect {
@@ -557,7 +593,13 @@ fn paint_overlay(st: &mut OverlayState) {
     unsafe { rt.BeginDraw() };
 
     if let Some(bmp) = &st.screen_bmp {
-        draw_bitmap(rt, bmp, FRect::new(0.0, 0.0, w as f32, h as f32), None, true);
+        draw_bitmap(
+            rt,
+            bmp,
+            FRect::new(0.0, 0.0, w as f32, h as f32),
+            None,
+            true,
+        );
     }
 
     let active_rect = st.selection.or(st.hover_win);
@@ -569,7 +611,11 @@ fn paint_overlay(st: &mut OverlayState) {
         let r = sel.right() as f32;
         let b = sel.bottom() as f32;
         fill_rect(rt, FRect::new(0.0, 0.0, w as f32, t), p.overlay_mask);
-        fill_rect(rt, FRect::new(0.0, b, w as f32, h as f32 - b), p.overlay_mask);
+        fill_rect(
+            rt,
+            FRect::new(0.0, b, w as f32, h as f32 - b),
+            p.overlay_mask,
+        );
         fill_rect(rt, FRect::new(0.0, t, l, b - t), p.overlay_mask);
         fill_rect(rt, FRect::new(r, t, w as f32 - r, b - t), p.overlay_mask);
 
@@ -585,7 +631,14 @@ fn paint_overlay(st: &mut OverlayState) {
             for ann in &st.annotations {
                 draw_annotation(rt, ann.kind, ann.rect, ann.color, ann.width);
             }
-            if let DragKind::Annotating { kind, start_x, start_y, cur_x, cur_y } = st.drag {
+            if let DragKind::Annotating {
+                kind,
+                start_x,
+                start_y,
+                cur_x,
+                cur_y,
+            } = st.drag
+            {
                 let pr = ScreenRect::from_points(start_x, start_y, cur_x, cur_y).clamp_to(sel);
                 if pr.w >= 2 && pr.h >= 2 {
                     draw_annotation(
@@ -597,12 +650,19 @@ fn paint_overlay(st: &mut OverlayState) {
                     );
                 }
             }
-            unsafe { rt.PopAxisAlignedClip(); }
+            unsafe {
+                rt.PopAxisAlignedClip();
+            }
         }
 
         // Selection border
         let border_w = if st.selection.is_some() { 2.0 } else { 1.8 };
-        stroke_rect(rt, FRect::new(l, t, sel.w as f32, sel.h as f32), p.primary, border_w);
+        stroke_rect(
+            rt,
+            FRect::new(l, t, sel.w as f32, sel.h as f32),
+            p.primary,
+            border_w,
+        );
 
         // 8 crisp white/accent resize handles when selection is committed.
         if st.selection.is_some() && sel.w >= 12 && sel.h >= 12 {
@@ -616,7 +676,10 @@ fn paint_overlay(st: &mut OverlayState) {
 
         // Dimensions badge pill above selection.
         let badge_txt = format!("{} × {} px", sel.w, sel.h);
-        let bw = (st.d2d.measure_text_width(&badge_txt, 11.5 * s, FontWeight::SemiBold) + 16.0 * s)
+        let bw = (st
+            .d2d
+            .measure_text_width(&badge_txt, 11.5 * s, FontWeight::SemiBold)
+            + 16.0 * s)
             .max(68.0 * s);
         let bh = 22.0 * s;
         let bx = l.clamp(6.0, (w as f32 - bw - 6.0).max(6.0));
@@ -646,12 +709,22 @@ fn paint_overlay(st: &mut OverlayState) {
             CaptureMode::Ocr => "拖选要识别的文字区域，Esc 取消",
             CaptureMode::Translate => "拖选要翻译的区域，Esc 取消",
         };
-        let hw = st.d2d.measure_text_width(mode_hint, 12.5 * s, FontWeight::Medium) + 28.0 * s;
+        let hw = st
+            .d2d
+            .measure_text_width(mode_hint, 12.5 * s, FontWeight::Medium)
+            + 28.0 * s;
         let hh = 32.0 * s;
         let hx = (w as f32 - hw) * 0.5;
         let hy = 18.0 * s;
         let pill = FRect::new(hx, hy, hw, hh);
-        draw_shadow_card(rt, pill, 16.0 * s, p.bg_elevated.with_alpha(242), p.border, p.shadow);
+        draw_shadow_card(
+            rt,
+            pill,
+            16.0 * s,
+            p.bg_elevated.with_alpha(242),
+            p.border,
+            p.shadow,
+        );
         draw_text(
             &st.d2d,
             rt,
@@ -683,10 +756,7 @@ fn paint_overlay(st: &mut OverlayState) {
             draw_shadow_card(rt, bar, 10.0 * s, p.bg_elevated, p.border, p.shadow);
 
             // Dividers after annotation tools and after feature tools.
-            let div_after = [
-                ToolbarAction::Scroll,
-                ToolbarAction::Save,
-            ];
+            let div_after = [ToolbarAction::Scroll, ToolbarAction::Save];
             for next_act in div_after {
                 if let Some(pos) = st.btn_rects.iter().position(|(a, _)| *a == next_act) {
                     if pos > 0 {
@@ -712,12 +782,20 @@ fn paint_overlay(st: &mut OverlayState) {
                     ToolbarAction::DrawRect => (
                         "",
                         Some(VecIcon::Rect),
-                        if st.draw_tool == DrawTool::Rect { BtnKind::ActiveSoft } else { BtnKind::Ghost },
+                        if st.draw_tool == DrawTool::Rect {
+                            BtnKind::ActiveSoft
+                        } else {
+                            BtnKind::Ghost
+                        },
                     ),
                     ToolbarAction::DrawEllipse => (
                         "",
                         Some(VecIcon::Circle),
-                        if st.draw_tool == DrawTool::Ellipse { BtnKind::ActiveSoft } else { BtnKind::Ghost },
+                        if st.draw_tool == DrawTool::Ellipse {
+                            BtnKind::ActiveSoft
+                        } else {
+                            BtnKind::Ghost
+                        },
                     ),
                     ToolbarAction::Undo => ("", Some(VecIcon::Undo), BtnKind::Ghost),
                     ToolbarAction::Scroll => ("长截图", Some(VecIcon::Scroll), BtnKind::Ghost),
@@ -735,7 +813,9 @@ fn paint_overlay(st: &mut OverlayState) {
             if st.draw_tool != DrawTool::None {
                 let sub_h = 34.0 * s;
                 let sub_w = 216.0 * s;
-                let sub_x = bar.x.clamp(8.0 * s, (st.vrect.w as f32 - sub_w - 8.0 * s).max(8.0 * s));
+                let sub_x = bar
+                    .x
+                    .clamp(8.0 * s, (st.vrect.w as f32 - sub_w - 8.0 * s).max(8.0 * s));
                 let below = bar.y + bar.h + 6.0 * s;
                 let sub_y = if below + sub_h <= st.vrect.h as f32 - 8.0 * s {
                     below
@@ -756,7 +836,15 @@ fn paint_overlay(st: &mut OverlayState) {
                     st.btn_rects.push((ToolbarAction::PickColor(i), hr));
                     sx += 22.0 * s;
                 }
-                draw_line(rt, sx - 6.0 * s, sub.y + 8.0 * s, sx - 6.0 * s, sub.y + sub.h - 8.0 * s, p.border, 1.0);
+                draw_line(
+                    rt,
+                    sx - 6.0 * s,
+                    sub.y + 8.0 * s,
+                    sx - 6.0 * s,
+                    sub.y + sub.h - 8.0 * s,
+                    p.border,
+                    1.0,
+                );
                 sx += 12.0 * s;
                 let dot_radii = [2.4 * s, 4.0 * s, 5.6 * s];
                 for (i, rad) in dot_radii.iter().enumerate() {
@@ -764,7 +852,17 @@ fn paint_overlay(st: &mut OverlayState) {
                     if st.width_idx == i {
                         fill_circle(rt, sx, cy, 9.5 * s, p.primary_bg);
                     }
-                    fill_circle(rt, sx, cy, *rad, if st.width_idx == i { p.primary } else { p.text_secondary });
+                    fill_circle(
+                        rt,
+                        sx,
+                        cy,
+                        *rad,
+                        if st.width_idx == i {
+                            p.primary
+                        } else {
+                            p.text_secondary
+                        },
+                    );
                     st.btn_rects.push((ToolbarAction::PickWidth(i), hr));
                     sx += 24.0 * s;
                 }
@@ -802,8 +900,14 @@ fn draw_magnifier(st: &OverlayState, rt: &windows::Win32::Graphics::Direct2D::ID
 
     let sample_half_w = 8.0;
     let sample_half_h = 6.0;
-    let sx = (st.cursor_x as f32 - sample_half_w).clamp(0.0, (st.screen_img.width as f32 - sample_half_w * 2.0).max(0.0));
-    let sy = (st.cursor_y as f32 - sample_half_h).clamp(0.0, (st.screen_img.height as f32 - sample_half_h * 2.0).max(0.0));
+    let sx = (st.cursor_x as f32 - sample_half_w).clamp(
+        0.0,
+        (st.screen_img.width as f32 - sample_half_w * 2.0).max(0.0),
+    );
+    let sy = (st.cursor_y as f32 - sample_half_h).clamp(
+        0.0,
+        (st.screen_img.height as f32 - sample_half_h * 2.0).max(0.0),
+    );
     let dst = FRect::new(lx + 1.0, ly + 1.0, lw - 2.0, lh - 1.0);
     let src = FRect::new(sx, sy, sample_half_w * 2.0, sample_half_h * 2.0);
     draw_bitmap(rt, bmp, dst, Some(src), true);
@@ -811,8 +915,24 @@ fn draw_magnifier(st: &OverlayState, rt: &windows::Win32::Graphics::Direct2D::ID
     // Center crosshair
     let cx = dst.x + dst.w * 0.5;
     let cy = dst.y + dst.h * 0.5;
-    draw_line(rt, dst.x, cy, dst.x + dst.w, cy, p.primary.with_alpha(180), 1.5);
-    draw_line(rt, cx, dst.y, cx, dst.y + dst.h, p.primary.with_alpha(180), 1.5);
+    draw_line(
+        rt,
+        dst.x,
+        cy,
+        dst.x + dst.w,
+        cy,
+        p.primary.with_alpha(180),
+        1.5,
+    );
+    draw_line(
+        rt,
+        cx,
+        dst.y,
+        cx,
+        dst.y + dst.h,
+        p.primary.with_alpha(180),
+        1.5,
+    );
     stroke_rect(rt, dst, p.border_secondary, 1.0);
 
     let (r, g, b) = st.screen_img.pixel_rgb(st.cursor_x, st.cursor_y);
@@ -911,9 +1031,15 @@ extern "system" fn overlay_wnd_proc(
                             st.hovered_btn = hbtn;
                         }
                         DragKind::Creating { start_x, start_y } => {
-                            st.selection = Some(ScreenRect::from_points(start_x, start_y, x, y).clamp_to(bounds));
+                            st.selection = Some(
+                                ScreenRect::from_points(start_x, start_y, x, y).clamp_to(bounds),
+                            );
                         }
-                        DragKind::Moving { start_x, start_y, orig } => {
+                        DragKind::Moving {
+                            start_x,
+                            start_y,
+                            orig,
+                        } => {
                             let dx = x - start_x;
                             let dy = y - start_y;
                             let nx = (orig.x + dx).clamp(0, bounds.w - orig.w);
@@ -925,14 +1051,29 @@ extern "system" fn overlay_wnd_proc(
                                 h: orig.h,
                             };
                             if let Some(prev) = st.selection {
-                                translate_annotations(&mut st.annotations, next.x - prev.x, next.y - prev.y);
+                                translate_annotations(
+                                    &mut st.annotations,
+                                    next.x - prev.x,
+                                    next.y - prev.y,
+                                );
                             }
                             st.selection = Some(next);
                         }
-                        DragKind::Resizing { handle, start_x, start_y, orig } => {
-                            st.selection = Some(apply_resize(orig, handle, x - start_x, y - start_y, bounds));
+                        DragKind::Resizing {
+                            handle,
+                            start_x,
+                            start_y,
+                            orig,
+                        } => {
+                            st.selection =
+                                Some(apply_resize(orig, handle, x - start_x, y - start_y, bounds));
                         }
-                        DragKind::Annotating { kind, start_x, start_y, .. } => {
+                        DragKind::Annotating {
+                            kind,
+                            start_x,
+                            start_y,
+                            ..
+                        } => {
                             st.drag = DragKind::Annotating {
                                 kind,
                                 start_x,
@@ -951,12 +1092,14 @@ extern "system" fn overlay_wnd_proc(
         }
         WM_LBUTTONDOWN => {
             let (x, y) = lparam_xy(lparam);
-            let clicked_btn = OVERLAY.with(|slot| {
+            let (clicked_btn, needs_capture) = OVERLAY.with(|slot| {
                 let mut guard = slot.borrow_mut();
-                let st = guard.as_mut()?;
+                let Some(st) = guard.as_mut() else {
+                    return (None, false);
+                };
                 for (act, r) in &st.btn_rects {
                     if r.contains(x as f32, y as f32) {
-                        return Some(*act);
+                        return (Some(*act), false);
                     }
                 }
                 if let Some(sel) = st.selection {
@@ -973,10 +1116,7 @@ extern "system" fn overlay_wnd_proc(
                             cur_x: x,
                             cur_y: y,
                         };
-                        unsafe {
-                            let _ = SetCapture(hwnd);
-                        }
-                        return None;
+                        return (None, true);
                     }
                     if let Some(h) = hit_test_handle(sel, x, y) {
                         st.drag = DragKind::Resizing {
@@ -985,10 +1125,7 @@ extern "system" fn overlay_wnd_proc(
                             start_y: y,
                             orig: sel,
                         };
-                        unsafe {
-                            let _ = SetCapture(hwnd);
-                        }
-                        return None;
+                        return (None, true);
                     }
                     if x >= sel.x && x < sel.right() && y >= sel.y && y < sel.bottom() {
                         st.drag = DragKind::Moving {
@@ -996,10 +1133,7 @@ extern "system" fn overlay_wnd_proc(
                             start_y: y,
                             orig: sel,
                         };
-                        unsafe {
-                            let _ = SetCapture(hwnd);
-                        }
-                        return None;
+                        return (None, true);
                     }
                 }
                 reset_annotation_state(&mut st.draw_tool, &mut st.annotations);
@@ -1011,11 +1145,15 @@ extern "system" fn overlay_wnd_proc(
                 st.hovered_btn = None;
                 st.btn_rects.clear();
                 unsafe {
-                    let _ = SetCapture(hwnd);
                     let _ = InvalidateRect(Some(hwnd), None, false);
                 }
-                None
+                (None, true)
             });
+            if needs_capture {
+                unsafe {
+                    let _ = SetCapture(hwnd);
+                }
+            }
             if let Some(act) = clicked_btn {
                 dispatch_action(act);
             }
@@ -1048,7 +1186,8 @@ extern "system" fn overlay_wnd_proc(
                                 w: st.vrect.w,
                                 h: st.vrect.h,
                             };
-                            let sel = ScreenRect::from_points(start_x, start_y, x, y).clamp_to(bounds);
+                            let sel =
+                                ScreenRect::from_points(start_x, start_y, x, y).clamp_to(bounds);
                             if sel.w >= 6 && sel.h >= 6 {
                                 st.selection = Some(sel);
                             }
@@ -1064,9 +1203,15 @@ extern "system" fn overlay_wnd_proc(
                         }
                         false
                     }
-                    DragKind::Annotating { kind, start_x, start_y, .. } => {
+                    DragKind::Annotating {
+                        kind,
+                        start_x,
+                        start_y,
+                        ..
+                    } => {
                         if let Some(sel) = st.selection {
-                            let rect = ScreenRect::from_points(start_x, start_y, x, y).clamp_to(sel);
+                            let rect =
+                                ScreenRect::from_points(start_x, start_y, x, y).clamp_to(sel);
                             if rect.w >= 4 && rect.h >= 4 {
                                 st.annotations.push(Annotation {
                                     kind,
@@ -1146,17 +1291,27 @@ extern "system" fn overlay_wnd_proc(
             } else if ctrl && vk == b'L' as u16 {
                 dispatch_action(ToolbarAction::Scroll);
             } else if vk == b'C' as u16 && !ctrl {
-                OVERLAY.with(|slot| {
-                    if let Some(st) = slot.borrow_mut().as_mut() {
-                        let (r, g, b) = st.screen_img.pixel_rgb(st.cursor_x, st.cursor_y);
-                        let hex = format!("#{r:02X}{g:02X}{b:02X}");
-                        let _ = copy_text_to_clipboard(&hex);
-                        st.copied_hex_tip = Some((format!("已复制 {hex}"), std::time::Instant::now()));
+                let hex = OVERLAY.with(|slot| {
+                    let guard = slot.borrow();
+                    let st = guard.as_ref()?;
+                    let (r, g, b) = st.screen_img.pixel_rgb(st.cursor_x, st.cursor_y);
+                    Some(format!("#{r:02X}{g:02X}{b:02X}"))
+                });
+                if let Some(hex) = hex {
+                    let _ = copy_text_to_clipboard(&hex);
+                    let tip_hwnd = OVERLAY.with(|slot| {
+                        let mut guard = slot.borrow_mut();
+                        let st = guard.as_mut()?;
+                        st.copied_hex_tip =
+                            Some((format!("已复制 {hex}"), std::time::Instant::now()));
+                        Some(st.hwnd)
+                    });
+                    if let Some(tip_hwnd) = tip_hwnd {
                         unsafe {
-                            let _ = InvalidateRect(Some(hwnd), None, false);
+                            let _ = InvalidateRect(Some(tip_hwnd), None, false);
                         }
                     }
-                });
+                }
             } else if matches!(vk, 0x25..=0x28) {
                 let step = if shift { 10 } else { 1 };
                 let (dx, dy) = match vk {
@@ -1181,7 +1336,9 @@ extern "system" fn overlay_wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => LRESULT(0),
-        _ => unsafe { windows::Win32::UI::WindowsAndMessaging::DefWindowProcW(hwnd, msg, wparam, lparam) },
+        _ => unsafe {
+            windows::Win32::UI::WindowsAndMessaging::DefWindowProcW(hwnd, msg, wparam, lparam)
+        },
     }
 }
 
@@ -1263,17 +1420,32 @@ mod tests {
     #[test]
     fn bakes_rect_and_ellipse_annotations_into_pixels() {
         let mut img = ImageBuf::new_solid(120, 100, 255, 255, 255, 255);
-        let sel = ScreenRect { x: 10, y: 10, w: 120, h: 100 };
+        let sel = ScreenRect {
+            x: 10,
+            y: 10,
+            w: 120,
+            h: 100,
+        };
         let anns = vec![
             Annotation {
                 kind: DrawTool::Rect,
-                rect: ScreenRect { x: 20, y: 20, w: 40, h: 30 },
+                rect: ScreenRect {
+                    x: 20,
+                    y: 20,
+                    w: 40,
+                    h: 30,
+                },
                 color: Rgba::hex(0xFF4D4F),
                 width: 3.0,
             },
             Annotation {
                 kind: DrawTool::Ellipse,
-                rect: ScreenRect { x: 70, y: 30, w: 40, h: 40 },
+                rect: ScreenRect {
+                    x: 70,
+                    y: 30,
+                    w: 40,
+                    h: 40,
+                },
                 color: Rgba::hex(0x1677FF),
                 width: 3.0,
             },
@@ -1282,12 +1454,18 @@ mod tests {
 
         // Top border of red rectangle at local (30, 10) must be reddish.
         let (r, g, b) = img.pixel_rgb(30, 10);
-        assert!(r > 230 && g < 110 && b < 110, "expected red rect pixel, got ({r},{g},{b})");
+        assert!(
+            r > 230 && g < 110 && b < 110,
+            "expected red rect pixel, got ({r},{g},{b})"
+        );
         // Center of rectangle stays white.
         assert_eq!(img.pixel_rgb(30, 25), (255, 255, 255));
         // Top of blue ellipse at local (80, 20) must be bluish.
         let (r2, g2, b2) = img.pixel_rgb(80, 20);
-        assert!(b2 > 220 && r2 < 70, "expected blue ellipse pixel, got ({r2},{g2},{b2})");
+        assert!(
+            b2 > 220 && r2 < 70,
+            "expected blue ellipse pixel, got ({r2},{g2},{b2})"
+        );
         assert_eq!(img.pixel_rgb(80, 40), (255, 255, 255));
     }
 
@@ -1295,16 +1473,39 @@ mod tests {
     fn moving_selection_translates_annotations_with_it() {
         let mut anns = vec![Annotation {
             kind: DrawTool::Rect,
-            rect: ScreenRect { x: 120, y: 80, w: 50, h: 30 },
+            rect: ScreenRect {
+                x: 120,
+                y: 80,
+                w: 50,
+                h: 30,
+            },
             color: ANNOT_COLORS[0],
             width: ANNOT_WIDTHS[0],
         }];
-        let before = ScreenRect { x: 100, y: 60, w: 200, h: 150 };
-        let after = ScreenRect { x: 145, y: 45, w: 200, h: 150 };
+        let before = ScreenRect {
+            x: 100,
+            y: 60,
+            w: 200,
+            h: 150,
+        };
+        let after = ScreenRect {
+            x: 145,
+            y: 45,
+            w: 200,
+            h: 150,
+        };
 
         translate_annotations(&mut anns, after.x - before.x, after.y - before.y);
 
-        assert_eq!(anns[0].rect, ScreenRect { x: 165, y: 65, w: 50, h: 30 });
+        assert_eq!(
+            anns[0].rect,
+            ScreenRect {
+                x: 165,
+                y: 65,
+                w: 50,
+                h: 30
+            }
+        );
     }
 
     #[test]
@@ -1312,7 +1513,12 @@ mod tests {
         let mut tool = DrawTool::Ellipse;
         let mut anns = vec![Annotation {
             kind: DrawTool::Ellipse,
-            rect: ScreenRect { x: 20, y: 20, w: 30, h: 30 },
+            rect: ScreenRect {
+                x: 20,
+                y: 20,
+                w: 30,
+                h: 30,
+            },
             color: ANNOT_COLORS[1],
             width: ANNOT_WIDTHS[1],
         }];
@@ -1326,10 +1532,20 @@ mod tests {
     #[test]
     fn bake_annotations_clips_partially_outside_selection() {
         let mut img = ImageBuf::new_solid(30, 30, 255, 255, 255, 255);
-        let sel = ScreenRect { x: 100, y: 100, w: 30, h: 30 };
+        let sel = ScreenRect {
+            x: 100,
+            y: 100,
+            w: 30,
+            h: 30,
+        };
         let anns = vec![Annotation {
             kind: DrawTool::Rect,
-            rect: ScreenRect { x: 80, y: 80, w: 40, h: 40 },
+            rect: ScreenRect {
+                x: 80,
+                y: 80,
+                w: 40,
+                h: 40,
+            },
             color: Rgba::hex(0xFF4D4F),
             width: 4.0,
         }];
@@ -1337,9 +1553,15 @@ mod tests {
         bake_annotations(&mut img, sel, &anns);
 
         let (r, g, b) = img.pixel_rgb(20, 10);
-        assert!(r > 230 && g < 110 && b < 110, "expected clipped right edge, got ({r},{g},{b})");
+        assert!(
+            r > 230 && g < 110 && b < 110,
+            "expected clipped right edge, got ({r},{g},{b})"
+        );
         let (r2, g2, b2) = img.pixel_rgb(10, 20);
-        assert!(r2 > 230 && g2 < 110 && b2 < 110, "expected clipped bottom edge, got ({r2},{g2},{b2})");
+        assert!(
+            r2 > 230 && g2 < 110 && b2 < 110,
+            "expected clipped bottom edge, got ({r2},{g2},{b2})"
+        );
         assert_eq!(img.pixel_rgb(10, 10), (255, 255, 255));
     }
 }

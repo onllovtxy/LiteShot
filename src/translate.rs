@@ -303,7 +303,11 @@ fn winhttp_request(
         }
         let _conn_guard = HttpHandle(conn);
 
-        let flags = if https { WINHTTP_FLAG_SECURE } else { windows::Win32::Networking::WinHttp::WINHTTP_OPEN_REQUEST_FLAGS(0) };
+        let flags = if https {
+            WINHTTP_FLAG_SECURE
+        } else {
+            windows::Win32::Networking::WinHttp::WINHTTP_OPEN_REQUEST_FLAGS(0)
+        };
         let req = WinHttpOpenRequest(
             conn,
             PCWSTR(w_method.as_ptr()),
@@ -351,7 +355,9 @@ fn winhttp_request(
             }
             let mut buf = vec![0u8; avail as usize];
             let mut read: u32 = 0;
-            if WinHttpReadData(req, buf.as_mut_ptr() as *mut _, avail, &mut read).is_err() || read == 0 {
+            if WinHttpReadData(req, buf.as_mut_ptr() as *mut _, avail, &mut read).is_err()
+                || read == 0
+            {
                 break;
             }
             data.extend_from_slice(&buf[..read as usize]);
@@ -410,8 +416,8 @@ fn translate_index_with_model(
         Some(&payload),
     )
     .map_err(|e| format!("Index Translate 请求失败: {e}"))?;
-    let val: Value =
-        serde_json::from_slice(&bytes).map_err(|e| format!("解析 Index Translate 响应失败: {e}"))?;
+    let val: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("解析 Index Translate 响应失败: {e}"))?;
     parse_openai_chat_content(&val)
 }
 
@@ -464,8 +470,8 @@ fn translate_google(text: &str, source: &str, target: &str) -> Result<String, St
         url_encode(target),
         url_encode(text)
     );
-    let bytes = winhttp_request("GET", &url, &[], None)
-        .map_err(|e| format!("Google 翻译请求失败: {e}"))?;
+    let bytes =
+        winhttp_request("GET", &url, &[], None).map_err(|e| format!("Google 翻译请求失败: {e}"))?;
     let val: Value =
         serde_json::from_slice(&bytes).map_err(|e| format!("解析 Google 翻译响应失败: {e}"))?;
     parse_google_response(&val)
@@ -473,7 +479,11 @@ fn translate_google(text: &str, source: &str, target: &str) -> Result<String, St
 
 fn translate_mymemory(text: &str, source: &str, target: &str) -> Result<String, String> {
     let sl = if source.is_empty() || source == "auto" {
-        if looks_chinese(text) { "zh-CN" } else { "en" }
+        if looks_chinese(text) {
+            "zh-CN"
+        } else {
+            "en"
+        }
     } else {
         source
     };
@@ -483,8 +493,8 @@ fn translate_mymemory(text: &str, source: &str, target: &str) -> Result<String, 
         url_encode(text),
         url_encode(&pair)
     );
-    let bytes = winhttp_request("GET", &url, &[], None)
-        .map_err(|e| format!("MyMemory 请求失败: {e}"))?;
+    let bytes =
+        winhttp_request("GET", &url, &[], None).map_err(|e| format!("MyMemory 请求失败: {e}"))?;
     let val: Value =
         serde_json::from_slice(&bytes).map_err(|e| format!("解析 MyMemory 响应失败: {e}"))?;
     val.pointer("/responseData/translatedText")
@@ -538,9 +548,18 @@ mod tests {
 
     #[test]
     fn auto_flips_chinese_to_english() {
-        assert_eq!(resolve_effective_target("你好，世界", "auto", "zh-CN"), "en");
-        assert_eq!(resolve_effective_target("Hello world", "auto", "zh-CN"), "zh-CN");
-        assert_eq!(resolve_effective_target("你好，世界", "zh-CN", "zh-CN"), "zh-CN");
+        assert_eq!(
+            resolve_effective_target("你好，世界", "auto", "zh-CN"),
+            "en"
+        );
+        assert_eq!(
+            resolve_effective_target("Hello world", "auto", "zh-CN"),
+            "zh-CN"
+        );
+        assert_eq!(
+            resolve_effective_target("你好，世界", "zh-CN", "zh-CN"),
+            "zh-CN"
+        );
     }
 
     #[test]
@@ -550,7 +569,10 @@ mod tests {
         });
         assert_eq!(parse_openai_chat_content(&oa).unwrap(), "你好世界");
 
-        let g = json!([[["你好", "Hello", null, null], ["世界", " world", null, null]]]);
+        let g = json!([[
+            ["你好", "Hello", null, null],
+            ["世界", " world", null, null]
+        ]]);
         assert_eq!(parse_google_response(&g).unwrap(), "你好世界");
     }
 
@@ -563,8 +585,8 @@ mod tests {
     #[ignore = "hits live index-translate.bilibili.com API"]
     fn live_index_translate_works() {
         let cfg = AppConfig::default();
-        let (translated, eff) = translate_text("Hello world", "auto", "zh-CN", &cfg)
-            .expect("index translate failed");
+        let (translated, eff) =
+            translate_text("Hello world", "auto", "zh-CN", &cfg).expect("index translate failed");
         println!("Index Translate result ({eff}): {translated}");
         assert!(!translated.trim().is_empty());
     }
