@@ -50,6 +50,19 @@ impl D2dCtx {
     pub fn ensure_rt(&mut self, hwnd: HWND, width: u32, height: u32) -> Result<&ID2D1HwndRenderTarget> {
         let w = width.max(1);
         let h = height.max(1);
+        if self.rt.is_some() && self.size != (w, h) {
+            let resize_ok = self
+                .rt
+                .as_ref()
+                .map(|rt| unsafe { rt.Resize(&D2D_SIZE_U { width: w, height: h }) }.is_ok())
+                .unwrap_or(false);
+            if resize_ok {
+                self.size = (w, h);
+            } else {
+                // Recreate render target cleanly if Resize failed (e.g. device lost / mode change).
+                self.rt = None;
+            }
+        }
         if self.rt.is_none() {
             let props = D2D1_RENDER_TARGET_PROPERTIES {
                 dpiX: 96.0,
@@ -68,15 +81,18 @@ impl D2dCtx {
             let rt = unsafe { self.d2d_factory.CreateHwndRenderTarget(&props, &hprops)? };
             self.rt = Some(rt);
             self.size = (w, h);
-        } else if self.size != (w, h) {
-            if let Some(rt) = &self.rt {
-                unsafe {
-                    let _ = rt.Resize(&D2D_SIZE_U { width: w, height: h });
-                }
-            }
-            self.size = (w, h);
         }
         Ok(self.rt.as_ref().unwrap())
+    }
+
+    pub fn handle_end_draw(&mut self, res: Result<()>) {
+        if let Err(err) = res {
+            // D2DERR_RECREATE_TARGET (0x8899000C) or device reset: drop RT so next paint recreates cleanly.
+            if err.code().0 as u32 == 0x8899_000C {
+                self.rt = None;
+                self.size = (0, 0);
+            }
+        }
     }
 
     #[allow(dead_code)]

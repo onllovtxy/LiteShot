@@ -19,7 +19,8 @@ use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, W
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, ClientToScreen, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint,
-    InvalidateRect, SetBkColor, SetTextColor, HBRUSH, HDC, HFONT, PAINTSTRUCT,
+    GetMonitorInfoW, InvalidateRect, MonitorFromWindow, SetBkColor, SetTextColor, UpdateWindow,
+    HBRUSH, HDC, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -353,6 +354,13 @@ fn hide_settings_edits(s: &MainWinState) {
 }
 
 fn paint_main(s: &mut MainWinState) {
+    // Always sync render target size to live client rect to prevent stale frames on maximize/restore.
+    let mut cr = RECT::default();
+    if unsafe { GetClientRect(s.hwnd, &mut cr) }.is_ok() {
+        let cw = (cr.right - cr.left).max(1) as u32;
+        let ch = (cr.bottom - cr.top).max(1) as u32;
+        s.size = (cw, ch);
+    }
     let (w, h) = s.size;
     if s.d2d.ensure_rt(s.hwnd, w, h).is_err() {
         return;
@@ -373,7 +381,10 @@ fn paint_main(s: &mut MainWinState) {
 
     s.hits.clear();
 
-    unsafe { rt.BeginDraw() };
+    unsafe {
+        rt.BeginDraw();
+        rt.Clear(Some(&p.bg_layout.to_d2d()));
+    }
 
     // Main canvas background
     fill_rect(rt, FRect::new(0.0, 0.0, w as f32, h as f32), p.bg_layout);
@@ -452,6 +463,7 @@ fn paint_main(s: &mut MainWinState) {
     // Right page content
     let cx = side_w;
     let cw = (w as f32 - side_w).max(200.0);
+    let cap_h = 34.0 * sc;
 
     match s.page {
         Page::Home => {
@@ -459,13 +471,26 @@ fn paint_main(s: &mut MainWinState) {
             paint_home(s, rt, cx, cw, h as f32);
         }
         Page::Settings => {
+            let clip = FRect::new(cx, cap_h, cw, (h as f32 - cap_h).max(1.0)).to_d2d();
+            unsafe {
+                rt.PushAxisAlignedClip(
+                    &clip,
+                    windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED,
+                );
+            }
             paint_settings(s, rt, cx, cw, h as f32);
+            unsafe {
+                rt.PopAxisAlignedClip();
+            }
         }
         Page::About => {
             hide_settings_edits(s);
             paint_about(s, rt, cx, cw, h as f32);
         }
     }
+
+    // Solid caption bar background strip keeps scrolled content out of the top window controls.
+    fill_rect(rt, FRect::new(cx, 0.0, cw, cap_h), p.bg_layout);
 
     // Seamless top-right window controls (replaces native OS caption bar).
     let cb_w = 44.0 * sc;
@@ -535,7 +560,8 @@ fn paint_main(s: &mut MainWinState) {
         }
     }
 
-    let _ = unsafe { rt.EndDraw(None, None) };
+    let end_res = unsafe { rt.EndDraw(None, None) };
+    s.d2d.handle_end_draw(end_res);
 }
 
 fn paint_home(
@@ -638,18 +664,25 @@ fn paint_settings(
     let pad = 28.0 * sc;
     let inner_w = cw - pad * 2.0;
 
-    let total_content_h = 968.0 * sc;
-    s.max_scroll = (total_content_h - ch + 20.0 * sc).max(0.0);
+    let cap_h = 34.0 * sc;
+    let top_pad = 36.0 * sc;
+    let title_h = 42.0 * sc;
+    let c1_h = 280.0 * sc;
+    let c2_h = 46.0 * sc + 5.0 * 36.0 * sc + 12.0 * sc;
+    let c3_h = 266.0 * sc;
+    let c4_h = 128.0 * sc;
+    // Compute exact total height from card heights so bottom rows are always reachable.
+    let total_content_h = top_pad + title_h + c1_h + 16.0 * sc + c2_h + 16.0 * sc + c3_h + 16.0 * sc + c4_h + 28.0 * sc;
+    s.max_scroll = (total_content_h - ch).max(0.0);
     s.scroll_y = s.scroll_y.clamp(0.0, s.max_scroll);
 
     let oy = -s.scroll_y;
-    let mut y = 36.0 * sc + oy;
+    let mut y = top_pad + oy;
 
     draw_text(&s.d2d, rt, "设置", FRect::new(cx + pad, y, inner_w, 28.0 * sc), 20.0 * sc, FontWeight::Bold, p.text, Align::Left, false);
-    y += 42.0 * sc;
+    y += title_h;
 
     // 1. 外观与交互 card
-    let c1_h = 280.0 * sc;
     let c1 = FRect::new(cx + pad, y, inner_w, c1_h);
     fill_round_rect(rt, c1, p.radius_lg * sc, p.bg_container);
     stroke_round_rect(rt, c1, p.radius_lg * sc, p.border_secondary, 1.0);
@@ -722,7 +755,6 @@ fn paint_settings(
         (3, "截图翻译", s.cfg.hotkey_translate.as_str()),
         (4, "文本翻译", s.cfg.hotkey_translate_window.as_str()),
     ];
-    let c2_h = 46.0 * sc + hk_rows.len() as f32 * 36.0 * sc + 12.0 * sc;
     let c2 = FRect::new(cx + pad, y, inner_w, c2_h);
     fill_round_rect(rt, c2, p.radius_lg * sc, p.bg_container);
     stroke_round_rect(rt, c2, p.radius_lg * sc, p.border_secondary, 1.0);
@@ -764,7 +796,6 @@ fn paint_settings(
     y += c2_h + 16.0 * sc;
 
     // 3. 文字识别与翻译服务 card
-    let c3_h = 266.0 * sc;
     let c3 = FRect::new(cx + pad, y, inner_w, c3_h);
     fill_round_rect(rt, c3, p.radius_lg * sc, p.bg_container);
     stroke_round_rect(rt, c3, p.radius_lg * sc, p.border_secondary, 1.0);
@@ -807,8 +838,8 @@ fn paint_settings(
         fill_round_rect(rt, box_r, p.radius_sm * sc, p.bg_container);
         stroke_round_rect(rt, box_r, p.radius_sm * sc, p.border, 1.0);
         unsafe {
-            if fy + 26.0 * sc > 0.0 && fy < ch {
-                let _ = SetWindowPos(eh, None, (box_r.x + 8.0 * sc) as i32, (box_r.y + 4.0 * sc) as i32, (box_r.w - 16.0 * sc).max(40.0) as i32, (box_r.h - 8.0 * sc).max(16.0) as i32, windows::Win32::UI::WindowsAndMessaging::SWP_NOZORDER);
+            if fy >= cap_h + 2.0 * sc && fy + 26.0 * sc <= ch - 4.0 * sc {
+                let _ = SetWindowPos(eh, None, (box_r.x + 8.0 * sc) as i32, (box_r.y + 4.0 * sc) as i32, (box_r.w - 16.0 * sc).max(40.0) as i32, (box_r.h - 8.0 * sc).max(16.0) as i32, windows::Win32::UI::WindowsAndMessaging::SWP_NOZORDER | windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE);
                 let _ = ShowWindow(eh, SW_SHOW);
             } else {
                 let _ = ShowWindow(eh, SW_HIDE);
@@ -819,7 +850,6 @@ fn paint_settings(
     y += c3_h + 16.0 * sc;
 
     // 4. 长截图与保存目录 card
-    let c4_h = 128.0 * sc;
     let c4 = FRect::new(cx + pad, y, inner_w, c4_h);
     fill_round_rect(rt, c4, p.radius_lg * sc, p.bg_container);
     stroke_round_rect(rt, c4, p.radius_lg * sc, p.border_secondary, 1.0);
@@ -844,12 +874,14 @@ fn paint_settings(
     s.hits.push((HitId::BrowseSaveDir, r_br));
     s.hits.push((HitId::OpenSaveDir, r_op));
 
-    // Subtle right-edge scrollbar thumb when settings overflow viewport height.
+    // Subtle right-edge scrollbar thumb starting cleanly below the caption bar.
     if s.max_scroll > 0.0 {
-        let track_h = (ch - 16.0 * sc).max(20.0);
-        let ratio = (ch / (ch + s.max_scroll)).clamp(0.15, 0.9);
+        let track_top = cap_h + 6.0 * sc;
+        let track_h = (ch - track_top - 10.0 * sc).max(20.0);
+        let view_h = (ch - cap_h).max(1.0);
+        let ratio = (view_h / (view_h + s.max_scroll)).clamp(0.15, 0.9);
         let thumb_h = track_h * ratio;
-        let thumb_y = 8.0 * sc + (s.scroll_y / s.max_scroll) * (track_h - thumb_h);
+        let thumb_y = track_top + (s.scroll_y / s.max_scroll) * (track_h - thumb_h);
         fill_round_rect(
             rt,
             FRect::new(cx + cw - 8.0 * sc, thumb_y, 4.0 * sc, thumb_h),
@@ -1253,12 +1285,21 @@ extern "system" fn main_wnd_proc(
                 unsafe {
                     if IsZoomed(hwnd).as_bool() {
                         let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
-                        let fx = GetSystemMetrics(SM_CXFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
-                        let fy = GetSystemMetrics(SM_CYFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
-                        params.rgrc[0].left += fx;
-                        params.rgrc[0].top += fy;
-                        params.rgrc[0].right -= fx;
-                        params.rgrc[0].bottom -= fy;
+                        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                        let mut mi = MONITORINFO {
+                            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                            ..Default::default()
+                        };
+                        if GetMonitorInfoW(mon, &mut mi).as_bool() {
+                            params.rgrc[0] = mi.rcWork;
+                        } else {
+                            let fx = GetSystemMetrics(SM_CXFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+                            let fy = GetSystemMetrics(SM_CYFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+                            params.rgrc[0].left += fx;
+                            params.rgrc[0].top += fy;
+                            params.rgrc[0].right -= fx;
+                            params.rgrc[0].bottom -= fy;
+                        }
                     }
                 }
                 LRESULT(0)
@@ -1277,7 +1318,13 @@ extern "system" fn main_wnd_proc(
             let (w, h, sc, on_hit) = MAIN_WIN.with(|slot| {
                 let g = slot.borrow();
                 if let Some(s) = g.as_ref() {
-                    let over_btn = s.hits.iter().any(|(_, r)| r.contains(pt.x as f32, pt.y as f32));
+                    let over_btn = s.hits.iter().rev().any(|(id, r)| {
+                        let is_cap_btn = matches!(id, HitId::WinMin | HitId::WinMax | HitId::WinClose);
+                        if !is_cap_btn && s.page == Page::Settings && pt.y < (34.0 * s.scale) as i32 {
+                            return false;
+                        }
+                        r.contains(pt.x as f32, pt.y as f32)
+                    });
                     (s.size.0 as i32, s.size.1 as i32, s.scale, over_btn)
                 } else {
                     (0, 0, 1.0, false)
@@ -1321,6 +1368,7 @@ extern "system" fn main_wnd_proc(
             });
             unsafe {
                 let _ = InvalidateRect(Some(hwnd), None, false);
+                let _ = UpdateWindow(hwnd);
             }
             LRESULT(0)
         }
@@ -1365,8 +1413,14 @@ extern "system" fn main_wnd_proc(
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
             MAIN_WIN.with(|slot| {
                 if let Some(s) = slot.borrow_mut().as_mut() {
+                    let cap_h = 34.0 * s.scale;
                     let mut hit = None;
-                    for (id, r) in &s.hits {
+                    // Reverse order so top-right caption buttons always take priority over scrolled content.
+                    for (id, r) in s.hits.iter().rev() {
+                        let is_cap_btn = matches!(id, HitId::WinMin | HitId::WinMax | HitId::WinClose);
+                        if !is_cap_btn && s.page == Page::Settings && y < cap_h {
+                            continue;
+                        }
                         if r.contains(x, y) {
                             hit = Some(*id);
                             break;
@@ -1388,7 +1442,12 @@ extern "system" fn main_wnd_proc(
             let hit = MAIN_WIN.with(|slot| {
                 let g = slot.borrow();
                 let s = g.as_ref()?;
-                for (id, r) in &s.hits {
+                let cap_h = 34.0 * s.scale;
+                for (id, r) in s.hits.iter().rev() {
+                    let is_cap_btn = matches!(id, HitId::WinMin | HitId::WinMax | HitId::WinClose);
+                    if !is_cap_btn && s.page == Page::Settings && y < cap_h {
+                        continue;
+                    }
                     if r.contains(x, y) {
                         return Some(*id);
                     }

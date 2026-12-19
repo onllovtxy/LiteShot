@@ -30,8 +30,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetCursorPos, GetWindowLongW, GetWindowRect, IsIconic, IsWindowVisible,
-    LoadCursorW, RegisterClassExW, SetCursorPos, SetWindowDisplayAffinity, GWL_EXSTYLE,
-    HICON, IDC_ARROW, SW_SHOWNORMAL, WDA_EXCLUDEFROMCAPTURE, WNDCLASSEXW, WNDPROC,
+    LoadCursorW, RegisterClassExW, SetCursorPos, SetWindowDisplayAffinity, CS_HREDRAW, CS_VREDRAW,
+    GWL_EXSTYLE, HICON, IDC_ARROW, SW_SHOWNORMAL, WDA_EXCLUDEFROMCAPTURE, WNDCLASSEXW, WNDPROC,
     WS_EX_TOOLWINDOW,
 };
 
@@ -48,6 +48,7 @@ pub fn register_window_class(class_name: PCWSTR, wnd_proc: WNDPROC, cursor: PCWS
         let hinst = GetModuleHandleW(None).unwrap_or_default();
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: wnd_proc,
             hInstance: hinst.into(),
             hCursor: LoadCursorW(None, cursor).unwrap_or_default(),
