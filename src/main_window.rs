@@ -917,7 +917,8 @@ fn paint_about(
         draw_bitmap(rt, bmp, FRect::new(card.x + (card.w - 58.0 * sc) * 0.5, card.y + 34.0 * sc, 58.0 * sc, 58.0 * sc), None, false);
     }
     draw_text(&s.d2d, rt, "LiteShot", FRect::new(card.x, card.y + 104.0 * sc, card.w, 32.0 * sc), 22.0 * sc, FontWeight::Bold, p.primary, Align::Center, false);
-    draw_text(&s.d2d, rt, "版本 0.1.0", FRect::new(card.x, card.y + 138.0 * sc, card.w, 22.0 * sc), 12.5 * sc, FontWeight::Normal, p.text_secondary, Align::Center, false);
+    let version_text = format!("版本 {}", env!("CARGO_PKG_VERSION"));
+    draw_text(&s.d2d, rt, &version_text, FRect::new(card.x, card.y + 138.0 * sc, card.w, 22.0 * sc), 12.5 * sc, FontWeight::Normal, p.text_secondary, Align::Center, false);
 
     draw_line(rt, card.x + 60.0 * sc, card.y + 174.0 * sc, card.x + card.w - 60.0 * sc, card.y + 174.0 * sc, p.border_secondary, 1.0);
 

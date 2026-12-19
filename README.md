@@ -52,6 +52,26 @@ cargo build --release
 
 产物位于 `target\release\LiteShot.exe`。
 
+### 生成 Windows 安装程序
+
+安装 [Inno Setup 6](https://jrsoftware.org/isinfo.php) 后运行：
+
+```powershell
+# 首次安装编译环境（当前用户安装，无需管理员）
+winget install --id JRSoftware.InnoSetup --exact --scope user
+
+# 使用 Cargo.toml 当前版本重新生成安装包
+.\scripts\build-installer.ps1
+
+# 下次发布时自动升级补丁版本号，并生成安装包
+.\scripts\build-installer.ps1 -Bump patch
+
+# 或明确指定版本号
+.\scripts\build-installer.ps1 -Version 0.2.0
+```
+
+脚本会先执行 `cargo test` 和 `cargo build --release`，再生成 `dist\LiteShot-Setup-<版本>.exe`。安装包使用固定 AppId 和原安装目录，后续版本会直接覆盖升级；运行中的程序会由 Windows Restart Manager 提示关闭，用户配置仍保存在 `%APPDATA%\LiteShot\config.json`，不会被覆盖。
+
 ## License
 
 MIT
