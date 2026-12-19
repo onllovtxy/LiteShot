@@ -81,7 +81,7 @@ winget install --id JRSoftware.InnoSetup --exact --scope user
 .\scripts\build-installer.ps1 -Version 0.2.0
 ```
 
-脚本会先执行 `cargo test` 和 `cargo build --release`，再生成 `dist\LiteShot-Setup-<版本>.exe`。安装包使用固定 AppId 和原安装目录，后续版本会直接覆盖升级；运行中的程序会由 Windows Restart Manager 提示关闭，用户配置仍保存在 `%APPDATA%\LiteShot\config.json`，不会被覆盖。
+脚本会先执行 `cargo test` 和 `cargo build --release`，再生成 `dist\LiteShot-Setup-<版本>.exe`。安装包使用固定 AppId 和原安装目录，后续版本会直接覆盖升级；安装前会自动结束正在运行的 LiteShot 进程，无需手动关闭，用户配置仍保存在 `%APPDATA%\LiteShot\config.json`，不会被覆盖。
 
 ## 运行日志与故障排查
 

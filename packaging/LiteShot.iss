@@ -39,9 +39,11 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 SetupIconFile=..\assets\liteshot.ico
-CloseApplications=yes
+; Force-close remaining file users without asking. Do not set AppMutex here:
+; AppMutex makes Setup display the blocking "LiteShot is currently running" dialog
+; before [Code] gets a chance to terminate the process automatically.
+CloseApplications=force
 RestartApplications=no
-AppMutex=Local\LiteShot_SingleInstance
 SetupMutex=Local\LiteShot_Setup
 UninstallDisplayIcon={app}\{#MyAppExeName}
 VersionInfoVersion={#MyAppVersion}.0
@@ -66,3 +68,16 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  // LiteShot lives in the tray, so upgrades should never require manual closing.
+  // taskkill exits with a non-zero code when no instance is running; that is fine.
+  Log('Stopping running LiteShot processes before install...');
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM {#MyAppExeName}', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  NeedsRestart := False;
+  Result := '';
+end;
