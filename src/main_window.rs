@@ -79,6 +79,7 @@ enum HitId {
     OpenHotkeySettings,
     BrowseSaveDir,
     OpenSaveDir,
+    OpenRepoUrl,
     WinMin,
     WinMax,
     WinClose,
@@ -669,7 +670,8 @@ fn paint_settings(
     let title_h = 42.0 * sc;
     let c1_h = 280.0 * sc;
     let c2_h = 46.0 * sc + 5.0 * 36.0 * sc + 12.0 * sc;
-    let c3_h = 266.0 * sc;
+    let show_custom_api = s.cfg.translate_engine == TranslateEngine::CustomOpenAi;
+    let c3_h = if show_custom_api { 266.0 * sc } else { 164.0 * sc };
     let c4_h = 128.0 * sc;
     // Compute exact total height from card heights so bottom rows are always reachable.
     let total_content_h = top_pad + title_h + c1_h + 16.0 * sc + c2_h + 16.0 * sc + c3_h + 16.0 * sc + c4_h + 28.0 * sc;
@@ -810,7 +812,7 @@ fn paint_settings(
 
     let ry2 = c3.y + 82.0 * sc;
     draw_text(&s.d2d, rt, "翻译引擎", FRect::new(c3.x + 18.0 * sc, ry2, 120.0 * sc, 28.0 * sc), 12.5 * sc, FontWeight::Normal, p.text_secondary, Align::Left, false);
-    let r_eng = FRect::new(c3.x + 150.0 * sc, ry2, 200.0 * sc, 28.0 * sc);
+    let r_eng = FRect::new(c3.x + 150.0 * sc, ry2, 224.0 * sc, 28.0 * sc);
     draw_button(&s.d2d, rt, &p, r_eng, s.cfg.translate_engine.display_name(), Some(VecIcon::ChevronDown), BtnKind::ActiveSoft, s.hovered == Some(HitId::TrEngineSelect), sc);
     s.hits.push((HitId::TrEngineSelect, r_eng));
 
@@ -824,27 +826,31 @@ fn paint_settings(
     s.hits.push((HitId::TrSourceSelect, r_src));
     s.hits.push((HitId::TrTargetSelect, r_tgt));
 
-    // Custom OpenAI-compatible fields with crisp bordered native EDIT boxes
-    let field_x = c3.x + 150.0 * sc;
-    let field_w = (c3.w - 168.0 * sc).max(160.0);
-    let edit_specs = [
-        (c3.y + 158.0 * sc, "API 地址", s.edit_url),
-        (c3.y + 192.0 * sc, "API Key", s.edit_key),
-        (c3.y + 226.0 * sc, "模型", s.edit_model),
-    ];
-    for (fy, flabel, eh) in edit_specs {
-        draw_text(&s.d2d, rt, flabel, FRect::new(c3.x + 18.0 * sc, fy, 126.0 * sc, 26.0 * sc), 12.0 * sc, FontWeight::Normal, p.text_secondary, Align::Left, false);
-        let box_r = FRect::new(field_x, fy, field_w, 26.0 * sc);
-        fill_round_rect(rt, box_r, p.radius_sm * sc, p.bg_container);
-        stroke_round_rect(rt, box_r, p.radius_sm * sc, p.border, 1.0);
-        unsafe {
-            if fy >= cap_h + 2.0 * sc && fy + 26.0 * sc <= ch - 4.0 * sc {
-                let _ = SetWindowPos(eh, None, (box_r.x + 8.0 * sc) as i32, (box_r.y + 4.0 * sc) as i32, (box_r.w - 16.0 * sc).max(40.0) as i32, (box_r.h - 8.0 * sc).max(16.0) as i32, windows::Win32::UI::WindowsAndMessaging::SWP_NOZORDER | windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE);
-                let _ = ShowWindow(eh, SW_SHOW);
-            } else {
-                let _ = ShowWindow(eh, SW_HIDE);
+    // Show custom OpenAI-compatible fields only when that engine is selected.
+    if show_custom_api {
+        let field_x = c3.x + 150.0 * sc;
+        let field_w = (c3.w - 168.0 * sc).max(160.0);
+        let edit_specs = [
+            (c3.y + 158.0 * sc, "API 地址", s.edit_url),
+            (c3.y + 192.0 * sc, "API Key", s.edit_key),
+            (c3.y + 226.0 * sc, "模型", s.edit_model),
+        ];
+        for (fy, flabel, eh) in edit_specs {
+            draw_text(&s.d2d, rt, flabel, FRect::new(c3.x + 18.0 * sc, fy, 126.0 * sc, 26.0 * sc), 12.0 * sc, FontWeight::Normal, p.text_secondary, Align::Left, false);
+            let box_r = FRect::new(field_x, fy, field_w, 26.0 * sc);
+            fill_round_rect(rt, box_r, p.radius_sm * sc, p.bg_container);
+            stroke_round_rect(rt, box_r, p.radius_sm * sc, p.border, 1.0);
+            unsafe {
+                if fy >= cap_h + 2.0 * sc && fy + 26.0 * sc <= ch - 4.0 * sc {
+                    let _ = SetWindowPos(eh, None, (box_r.x + 8.0 * sc) as i32, (box_r.y + 4.0 * sc) as i32, (box_r.w - 16.0 * sc).max(40.0) as i32, (box_r.h - 8.0 * sc).max(16.0) as i32, windows::Win32::UI::WindowsAndMessaging::SWP_NOZORDER | windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE);
+                    let _ = ShowWindow(eh, SW_SHOW);
+                } else {
+                    let _ = ShowWindow(eh, SW_HIDE);
+                }
             }
         }
+    } else {
+        hide_settings_edits(s);
     }
 
     y += c3_h + 16.0 * sc;
@@ -903,7 +909,7 @@ fn paint_about(
     let pad = 28.0 * sc;
     let inner_w = cw - pad * 2.0;
 
-    let card = FRect::new(cx + pad, 36.0 * sc, inner_w, 290.0 * sc);
+    let card = FRect::new(cx + pad, 44.0 * sc, inner_w, 250.0 * sc);
     fill_round_rect(rt, card, p.radius_lg * sc, p.bg_container);
     stroke_round_rect(rt, card, p.radius_lg * sc, p.border_secondary, 1.0);
 
@@ -913,25 +919,18 @@ fn paint_about(
     draw_text(&s.d2d, rt, "LiteShot", FRect::new(card.x, card.y + 104.0 * sc, card.w, 32.0 * sc), 22.0 * sc, FontWeight::Bold, p.primary, Align::Center, false);
     draw_text(&s.d2d, rt, "版本 0.1.0", FRect::new(card.x, card.y + 138.0 * sc, card.w, 22.0 * sc), 12.5 * sc, FontWeight::Normal, p.text_secondary, Align::Center, false);
 
-    draw_line(rt, card.x + 60.0 * sc, card.y + 176.0 * sc, card.x + card.w - 60.0 * sc, card.y + 176.0 * sc, p.border_secondary, 1.0);
+    draw_line(rt, card.x + 60.0 * sc, card.y + 174.0 * sc, card.x + card.w - 60.0 * sc, card.y + 174.0 * sc, p.border_secondary, 1.0);
 
-    let info_lines = [
-        "截图、长截图、文字识别与翻译。",
-        "本地运行，无需安装，配置保存在 %APPDATA%\\LiteShot。",
-    ];
-    for (i, line) in info_lines.iter().enumerate() {
-        draw_text(
-            &s.d2d,
-            rt,
-            line,
-            FRect::new(card.x + 28.0 * sc, card.y + 194.0 * sc + i as f32 * 26.0 * sc, card.w - 56.0 * sc, 22.0 * sc),
-            12.0 * sc,
-            FontWeight::Normal,
-            p.text_muted,
-            Align::Center,
-            false,
-        );
+    let url = "https://github.com/onllovtxy/LiteShot";
+    let uw = s.d2d.measure_text_width(url, 12.5 * sc, FontWeight::Medium) + 8.0 * sc;
+    let ur = FRect::new(card.x + (card.w - uw) * 0.5, card.y + 194.0 * sc, uw, 24.0 * sc);
+    let hov = s.hovered == Some(HitId::OpenRepoUrl);
+    let link_col = if hov { p.primary_hover } else { p.primary };
+    draw_text(&s.d2d, rt, url, ur, 12.5 * sc, FontWeight::Medium, link_col, Align::Center, false);
+    if hov {
+        draw_line(rt, ur.x + 4.0 * sc, ur.y + ur.h - 3.0 * sc, ur.x + ur.w - 4.0 * sc, ur.y + ur.h - 3.0 * sc, link_col, 1.0);
     }
+    s.hits.push((HitId::OpenRepoUrl, ur));
 }
 
 fn popup_menu(hwnd: HWND, r: FRect, labels: &[&str]) -> Option<usize> {
@@ -1268,6 +1267,9 @@ fn handle_click(hit: HitId) {
             if let Some(d) = dir {
                 open_folder(&d);
             }
+        }
+        HitId::OpenRepoUrl => {
+            open_folder("https://github.com/onllovtxy/LiteShot");
         }
     }
 }
