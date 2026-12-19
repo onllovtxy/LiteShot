@@ -223,7 +223,7 @@ pub fn open_translate_window(cfg: AppConfig, initial_text: Option<String>) -> Re
             target_lang,
             loading: false,
             error_text: None,
-            status_text: "输入文本自动翻译".to_string(),
+            status_text: String::new(),
             seq: 0,
             suppress_change: true,
             hovered_btn: None,
@@ -289,7 +289,7 @@ fn trigger_translate() {
         if text.trim().is_empty() {
             s.loading = false;
             s.error_text = None;
-            s.status_text = "输入文本自动翻译".to_string();
+            s.status_text = String::new();
             set_window_text(s.dst_edit, "");
             unsafe {
                 let _ = InvalidateRect(Some(s.hwnd), None, false);
@@ -299,7 +299,7 @@ fn trigger_translate() {
         s.seq += 1;
         s.loading = true;
         s.error_text = None;
-        s.status_text = "正在翻译…".to_string();
+        s.status_text = "翻译中".to_string();
         unsafe {
             let _ = InvalidateRect(Some(s.hwnd), None, false);
         }
@@ -455,14 +455,6 @@ fn paint_translate(s: &mut TranslateState) {
     fill_rect(rt, FRect::new(0.0, foot_y, w as f32, bot_h), p.bg_container);
     draw_line(rt, 0.0, foot_y, w as f32, foot_y, p.border_secondary, 1.0);
 
-    let dot_col = if s.loading {
-        p.warning
-    } else if s.error_text.is_some() {
-        p.error
-    } else {
-        p.success
-    };
-    fill_circle(rt, pad + 6.0 * sc, foot_y + bot_h * 0.5, 4.0 * sc, dot_col);
     let shown = if let Some((ref tip, t)) = s.copied_tip {
         if t.elapsed().as_secs_f32() < 1.8 {
             tip.as_str()
@@ -472,7 +464,17 @@ fn paint_translate(s: &mut TranslateState) {
     } else {
         s.status_text.as_str()
     };
-    draw_text(&s.d2d, rt, shown, FRect::new(pad + 18.0 * sc, foot_y, 260.0 * sc, bot_h), 12.0 * sc, FontWeight::Normal, p.text_secondary, Align::Left, false);
+    if !shown.is_empty() || s.loading || s.error_text.is_some() {
+        let dot_col = if s.loading {
+            p.warning
+        } else if s.error_text.is_some() {
+            p.error
+        } else {
+            p.success
+        };
+        fill_circle(rt, pad + 6.0 * sc, foot_y + bot_h * 0.5, 4.0 * sc, dot_col);
+        draw_text(&s.d2d, rt, shown, FRect::new(pad + 18.0 * sc, foot_y, 260.0 * sc, bot_h), 12.0 * sc, FontWeight::Normal, p.text_secondary, Align::Left, false);
+    }
 
     let fby = foot_y + (bot_h - bh) * 0.5;
     let mut rx = w as f32 - pad;
@@ -532,7 +534,7 @@ fn handle_tr_btn(btn: TrBtn) {
                     set_window_text(s.dst_edit, "");
                     s.suppress_change = false;
                     s.error_text = None;
-                    s.status_text = "输入文本自动翻译".to_string();
+                    s.status_text = String::new();
                     layout_tr_children();
                     unsafe {
                         let _ = InvalidateRect(Some(s.hwnd), None, false);
@@ -711,14 +713,14 @@ extern "system" fn tr_wnd_proc(
                         Ok((translated, eff_target)) => {
                             s.error_text = None;
                             s.status_text = format!(
-                                "完成 · 目标语言: {}",
+                                "已译为{}",
                                 lang_label(&eff_target)
                             );
                             set_window_text(s.dst_edit, &translated.replace('\n', "\r\n"));
                         }
                         Err(err) => {
                             s.error_text = Some(err);
-                            s.status_text = "翻译失败".to_string();
+                            s.status_text = String::new();
                         }
                     }
                     layout_tr_children();

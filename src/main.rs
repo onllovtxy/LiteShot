@@ -59,6 +59,7 @@ struct Controller {
     msg_hwnd: HWND,
     cfg: AppConfig,
     tray_icon: Option<HICON>,
+    tray_visible: bool,
     restore_main_after_shot: bool,
 }
 
@@ -123,8 +124,11 @@ fn main() {
     };
 
     init_bus(msg_hwnd);
-    if let Some(ic) = tray_icon {
-        add_tray_icon(msg_hwnd, ic, WM_APP_TRAY, "LiteShot · 轻量截图 / 长截图 / OCR / 翻译");
+    let tray_visible = cfg.show_tray_icon;
+    if tray_visible {
+        if let Some(ic) = tray_icon {
+            add_tray_icon(msg_hwnd, ic, WM_APP_TRAY, "LiteShot");
+        }
     }
     apply_hotkeys(msg_hwnd, &cfg);
 
@@ -138,6 +142,7 @@ fn main() {
             msg_hwnd,
             cfg,
             tray_icon,
+            tray_visible,
             restore_main_after_shot: false,
         });
     });
@@ -229,7 +234,7 @@ fn handle_app_events() {
             }
             AppEvent::CopyImage(img) => {
                 match copy_image_to_clipboard(&img) {
-                    Ok(_) => show_toast(format!("已复制截图 ({}×{})", img.width, img.height)),
+                    Ok(_) => show_toast(format!("已复制 {} × {}", img.width, img.height)),
                     Err(e) => show_toast(e),
                 }
             }
@@ -287,12 +292,20 @@ fn handle_app_events() {
                         c.cfg = new_cfg.clone();
                         apply_hotkeys(c.msg_hwnd, &c.cfg);
                         if let Some(ic) = create_app_hicon(32, palette.primary) {
-                            update_tray_icon(
-                                c.msg_hwnd,
-                                ic,
-                                "LiteShot · 轻量截图 / 长截图 / OCR / 翻译",
-                            );
                             c.tray_icon = Some(ic);
+                        }
+                        if new_cfg.show_tray_icon {
+                            if let Some(ic) = c.tray_icon {
+                                if c.tray_visible {
+                                    update_tray_icon(c.msg_hwnd, ic, "LiteShot");
+                                } else {
+                                    add_tray_icon(c.msg_hwnd, ic, WM_APP_TRAY, "LiteShot");
+                                    c.tray_visible = true;
+                                }
+                            }
+                        } else if c.tray_visible {
+                            remove_tray_icon(c.msg_hwnd);
+                            c.tray_visible = false;
                         }
                     }
                 });
@@ -329,12 +342,12 @@ fn show_tray_menu(hwnd: HWND) {
         let Ok(menu) = CreatePopupMenu() else { return };
         let _ = AppendMenuW(menu, MF_STRING, MENU_CAPTURE, w!("区域截图"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_SCROLL, w!("长截图"));
-        let _ = AppendMenuW(menu, MF_STRING, MENU_OCR, w!("提取文字 (OCR)"));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_OCR, w!("提取文字"));
         let _ = AppendMenuW(menu, MF_STRING, MENU_TRANSLATE_SHOT, w!("截图翻译"));
-        let _ = AppendMenuW(menu, MF_STRING, MENU_TRANSLATE_WIN, w!("打开翻译窗口"));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_TRANSLATE_WIN, w!("打开翻译"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-        let _ = AppendMenuW(menu, MF_STRING, MENU_SHOW_MAIN, w!("显示主窗口"));
-        let _ = AppendMenuW(menu, MF_STRING, MENU_EXIT, w!("退出 LiteShot"));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_SHOW_MAIN, w!("打开主窗口"));
+        let _ = AppendMenuW(menu, MF_STRING, MENU_EXIT, w!("退出"));
 
         let (px, py) = cursor_screen_pos();
         let _ = SetForegroundWindow(hwnd);

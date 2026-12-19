@@ -25,9 +25,9 @@ pub enum TranslateEngine {
 impl TranslateEngine {
     pub fn display_name(self) -> &'static str {
         match self {
-            TranslateEngine::IndexTranslate => "Index Translate (免费)",
-            TranslateEngine::Google => "Google 翻译 (免费)",
-            TranslateEngine::MyMemory => "MyMemory (免费)",
+            TranslateEngine::IndexTranslate => "Index Translate（免费）",
+            TranslateEngine::Google => "Google 翻译（免费）",
+            TranslateEngine::MyMemory => "MyMemory（免费）",
             TranslateEngine::CustomOpenAi => "自定义 OpenAI API",
         }
     }
@@ -66,6 +66,7 @@ pub struct AppConfig {
     pub custom_api_key: String,
     pub custom_api_model: String,
     pub save_dir: String,
+    pub show_tray_icon: bool,
     pub close_to_tray: bool,
     pub show_magnifier: bool,
     pub scroll_mode: ScrollMode,
@@ -95,6 +96,7 @@ impl Default for AppConfig {
             custom_api_key: String::new(),
             custom_api_model: "deepseek-chat".to_string(),
             save_dir: default_save,
+            show_tray_icon: true,
             close_to_tray: true,
             show_magnifier: true,
             scroll_mode: ScrollMode::Auto,
@@ -137,9 +139,9 @@ impl AppConfig {
 
     pub fn save(&self) -> Result<(), String> {
         let dir = config_dir();
-        fs::create_dir_all(&dir).map_err(|e| format!("无法创建配置目录: {e}"))?;
-        let data = serde_json::to_string_pretty(self).map_err(|e| format!("配置序列化失败: {e}"))?;
-        fs::write(config_path(), data).map_err(|e| format!("写入配置失败: {e}"))?;
+        fs::create_dir_all(&dir).map_err(|e| format!("创建配置目录失败：{e}"))?;
+        let data = serde_json::to_string_pretty(self).map_err(|e| format!("保存配置失败：{e}"))?;
+        fs::write(config_path(), data).map_err(|e| format!("写入配置失败：{e}"))?;
         Ok(())
     }
 

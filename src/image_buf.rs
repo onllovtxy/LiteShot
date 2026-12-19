@@ -317,7 +317,7 @@ pub fn copy_image_to_clipboard(img: &ImageBuf) -> Result<(), String> {
 
     unsafe {
         if OpenClipboard(None).is_err() {
-            return Err("无法打开剪贴板".to_string());
+            return Err("打不开剪贴板".to_string());
         }
         let _ = EmptyClipboard();
 
@@ -369,7 +369,7 @@ pub fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
     let bytes = utf16.len() * 2;
     unsafe {
         if OpenClipboard(None).is_err() {
-            return Err("无法打开剪贴板".to_string());
+            return Err("打不开剪贴板".to_string());
         }
         let _ = EmptyClipboard();
         let hmem: HGLOBAL = match GlobalAlloc(GMEM_MOVEABLE, bytes) {

@@ -93,7 +93,7 @@ pub fn open_ocr_window(cfg: AppConfig, image: ImageBuf) -> Result<(), String> {
         CreateWindowExW(
             WS_EX_WINDOWEDGE,
             w!("LiteShotOcrWin"),
-            w!("LiteShot - 文字提取"),
+            w!("LiteShot - 提取文字"),
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -188,7 +188,7 @@ pub fn open_ocr_window(cfg: AppConfig, image: ImageBuf) -> Result<(), String> {
             selected_lang,
             lines: Vec::new(),
             loading: true,
-            status_text: "正在识别文字…".to_string(),
+            status_text: "识别中".to_string(),
             seq: 0,
             hovered_btn: None,
             btn_rects: Vec::new(),
@@ -244,7 +244,7 @@ fn trigger_ocr() {
         let s = g.as_mut()?;
         s.seq += 1;
         s.loading = true;
-        s.status_text = "正在识别文字…".to_string();
+        s.status_text = "识别中".to_string();
         set_window_text(s.edit_hwnd, "");
         unsafe {
             let _ = InvalidateRect(Some(s.hwnd), None, false);
@@ -371,11 +371,11 @@ fn paint_ocr(s: &mut OcrState) {
     rx = re_r.x - 8.0 * sc;
 
     let lang_label = if s.selected_lang == "auto" {
-        "语言: 自动"
+        "自动"
     } else if s.selected_lang.to_ascii_lowercase().starts_with("zh") {
-        "语言: 中文"
+        "简体中文"
     } else if s.selected_lang.to_ascii_lowercase().starts_with("en") {
-        "语言: English"
+        "English"
     } else {
         s.selected_lang.as_str()
     };
@@ -451,7 +451,7 @@ fn paint_ocr(s: &mut OcrState) {
     draw_text(
         &s.d2d,
         rt,
-        "识别文本（可自由编辑，点击左侧高亮框可单行复制）",
+        "识别结果",
         FRect::new(right_x + 14.0 * sc, right_card.y + 4.0 * sc, right_w - 28.0 * sc, 28.0 * sc),
         11.5 * sc,
         FontWeight::Medium,
@@ -499,7 +499,7 @@ fn handle_btn(btn: OcrBtn) {
             if let Some((hwnd, langs, r)) = menu_info {
                 unsafe {
                     if let Ok(menu) = CreatePopupMenu() {
-                        let _ = AppendMenuW(menu, MF_STRING, 1, w!("自动检测 (优先中文)"));
+                        let _ = AppendMenuW(menu, MF_STRING, 1, w!("自动（中文优先）"));
                         for (i, l) in langs.iter().enumerate() {
                             let label = format!("{} ({})", l.display_name, l.tag);
                             let wlabel = crate::win_util::wide_null(&label);
@@ -598,7 +598,7 @@ extern "system" fn ocr_wnd_proc(
                             s.status_text = if lines_cnt == 0 {
                                 "未检测到文字".to_string()
                             } else {
-                                format!("已识别 {lines_cnt} 行 · {chars} 字 · {}", out.language)
+                                format!("{lines_cnt} 行，{chars} 字（{}）", out.language)
                             };
                             let crlf = out.text.replace('\n', "\r\n");
                             set_window_text(s.edit_hwnd, &crlf);
@@ -674,7 +674,7 @@ extern "system" fn ocr_wnd_proc(
                         if let Some(idx) = s.hovered_line {
                             if let Some(line) = s.lines.get(idx) {
                                 let _ = copy_text_to_clipboard(&line.text);
-                                s.copied_tip = Some((format!("已复制: {}", truncate_chars(&line.text, 16)), std::time::Instant::now()));
+                                s.copied_tip = Some((format!("已复制：{}", truncate_chars(&line.text, 16)), std::time::Instant::now()));
                                 unsafe {
                                     let _ = InvalidateRect(Some(hwnd), None, false);
                                 }

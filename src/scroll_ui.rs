@@ -91,9 +91,9 @@ pub fn start_scroll_session(cfg: AppConfig, first: ImageBuf, rect: ScreenRect) -
     let palette = Palette::from_config(cfg.theme, cfg.accent);
     let auto_mode = cfg.scroll_mode == ScrollMode::Auto;
     let init_status = if auto_mode {
-        "自动滚动中 · 滚轮/空格可暂停".to_string()
+        "自动滚动中".to_string()
     } else {
-        "手动模式 · 请在选区内向下滚动".to_string()
+        "请在选区内向下滚动".to_string()
     };
 
     let shared = Arc::new(Mutex::new(SharedScroll {
@@ -274,8 +274,8 @@ pub fn start_scroll_session(cfg: AppConfig, first: ImageBuf, rect: ScreenRect) -
                             g.dirty_preview = true;
                             g.stopped_bottom = false;
                             g.status_text = format!(
-                                "{} · 已拼接 {} 帧",
-                                if g.auto_mode { "自动" } else { "手动" },
+                                "{} · {} 帧",
+                                if g.auto_mode { "自动滚动中" } else { "手动监听中" },
                                 g.stitch.frame_count
                             );
                             notify = true;
@@ -286,7 +286,7 @@ pub fn start_scroll_session(cfg: AppConfig, first: ImageBuf, rect: ScreenRect) -
                                 if stale_count >= 4 {
                                     g.paused = true;
                                     g.stopped_bottom = true;
-                                    g.status_text = "已到达底部或画面未变化".to_string();
+                                    g.status_text = "已到底部".to_string();
                                     notify = true;
                                 }
                             }
@@ -294,7 +294,7 @@ pub fn start_scroll_session(cfg: AppConfig, first: ImageBuf, rect: ScreenRect) -
                         StitchOutcome::LimitReached => {
                             g.paused = true;
                             g.limit_reached = true;
-                            g.status_text = "已达到最大拼接高度".to_string();
+                            g.status_text = "已达最大高度".to_string();
                             notify = true;
                         }
                         StitchOutcome::NoMatch => {
@@ -302,7 +302,7 @@ pub fn start_scroll_session(cfg: AppConfig, first: ImageBuf, rect: ScreenRect) -
                                 stale_count += 1;
                                 if stale_count >= 5 {
                                     g.paused = true;
-                                    g.status_text = "滚动过快或内容跳变，已暂停".to_string();
+                                    g.status_text = "画面跳变，已暂停".to_string();
                                     notify = true;
                                 }
                             }
@@ -350,9 +350,9 @@ fn finish_with_action(btn: CtrlBtn) {
                     g.paused = false;
                     g.stopped_bottom = false;
                     g.status_text = if g.auto_mode {
-                        "已切换自动滚动".to_string()
+                        "自动滚动中".to_string()
                     } else {
-                        "已切换手动模式，请在选区内滚动".to_string()
+                        "请在选区内向下滚动".to_string()
                     };
                 }
                 unsafe {
@@ -364,7 +364,7 @@ fn finish_with_action(btn: CtrlBtn) {
                 if let Ok(mut g) = s.shared.lock() {
                     g.paused = !g.paused;
                     g.status_text = if g.paused {
-                        "已暂停拼接".to_string()
+                        "已暂停".to_string()
                     } else {
                         if g.auto_mode { "自动滚动中".to_string() } else { "手动监听中".to_string() }
                     };
@@ -478,7 +478,7 @@ fn paint_bar(sess: &mut ScrollSession) {
         p.success
     };
     fill_circle(rt, 16.0 * s, h as f32 * 0.5, 4.5 * s, dot_color);
-    let dim_txt = format!("{img_w}×{img_h} · {frames}帧");
+    let dim_txt = format!("{img_w} × {img_h} · {frames} 帧");
     draw_text(
         &sess.bar_d2d,
         rt,
@@ -582,7 +582,7 @@ fn paint_preview(sess: &mut ScrollSession) {
     draw_text(
         &sess.preview_d2d,
         rt,
-        "实时长图预览",
+        "长图预览",
         FRect::new(10.0 * s, 0.0, w as f32 - 20.0 * s, header_h),
         11.5 * s,
         FontWeight::SemiBold,

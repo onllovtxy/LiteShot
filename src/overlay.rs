@@ -449,10 +449,10 @@ fn paint_overlay(st: &mut OverlayState) {
     // Floating hint pill at top when no selection exists yet.
     if st.selection.is_none() {
         let mode_hint = match st.mode {
-            CaptureMode::Normal => "拖动选择截图区域 · 单击捕获窗口 · Esc 取消 · C 复制色值",
-            CaptureMode::Scroll => "选择要滚动截取的区域 · 完成后自动进入长截图模式 · Esc 取消",
-            CaptureMode::Ocr => "选择需要提取文字的区域 · Esc 取消",
-            CaptureMode::Translate => "选择需要翻译的文字区域 · Esc 取消",
+            CaptureMode::Normal => "拖选区域或单击窗口，Esc 取消，C 复制色值",
+            CaptureMode::Scroll => "拖选要滚动截取的区域，Esc 取消",
+            CaptureMode::Ocr => "拖选要识别的文字区域，Esc 取消",
+            CaptureMode::Translate => "拖选要翻译的区域，Esc 取消",
         };
         let hw = st.d2d.measure_text_width(mode_hint, 12.5 * s, FontWeight::Medium) + 28.0 * s;
         let hh = 32.0 * s;

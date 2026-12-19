@@ -57,8 +57,12 @@ enum HitId {
     ToggleThemeDark,
     AccentPurple,
     AccentBlue,
-    ToggleMagnifier,
+    ToggleMagnifierShow,
+    ToggleMagnifierHide,
+    ToggleTrayShow,
+    ToggleTrayHide,
     ToggleCloseToTray,
+    ToggleCloseQuit,
     ToggleScrollAuto,
     ToggleScrollManual,
     OcrLangSelect,
@@ -362,21 +366,10 @@ fn paint_main(s: &mut MainWinState) {
         &s.d2d,
         rt,
         "LiteShot",
-        FRect::new(58.0 * sc, 17.0 * sc, 130.0 * sc, 21.0 * sc),
-        16.5 * sc,
+        FRect::new(58.0 * sc, 18.0 * sc, 130.0 * sc, 34.0 * sc),
+        17.0 * sc,
         FontWeight::Bold,
         p.primary,
-        Align::Left,
-        false,
-    );
-    draw_text(
-        &s.d2d,
-        rt,
-        "轻量截图工具",
-        FRect::new(58.0 * sc, 39.0 * sc, 130.0 * sc, 14.0 * sc),
-        10.5 * sc,
-        FontWeight::Normal,
-        p.text_muted,
         Align::Left,
         false,
     );
@@ -477,22 +470,21 @@ fn paint_home(
     let pad = 28.0 * sc;
     let inner_w = cw - pad * 2.0;
 
-    draw_text(&s.d2d, rt, "快捷操作", FRect::new(cx + pad, 24.0 * sc, inner_w - 130.0 * sc, 30.0 * sc), 20.0 * sc, FontWeight::Bold, p.text, Align::Left, false);
-    draw_text(&s.d2d, rt, "轻量原生 Rust 实现 · 截图 / 长截图 / 提取文字 / 翻译", FRect::new(cx + pad, 56.0 * sc, inner_w - 130.0 * sc, 20.0 * sc), 12.5 * sc, FontWeight::Normal, p.text_secondary, Align::Left, false);
-    let hk_link_r = FRect::new(cx + cw - pad - 114.0 * sc, 28.0 * sc, 114.0 * sc, 30.0 * sc);
-    draw_button(&s.d2d, rt, &p, hk_link_r, "自定义快捷键", Some(VecIcon::Settings), BtnKind::Default, s.hovered == Some(HitId::OpenHotkeySettings), sc);
+    draw_text(&s.d2d, rt, "快捷操作", FRect::new(cx + pad, 28.0 * sc, inner_w - 130.0 * sc, 32.0 * sc), 20.0 * sc, FontWeight::Bold, p.text, Align::Left, false);
+    let hk_link_r = FRect::new(cx + cw - pad - 108.0 * sc, 28.0 * sc, 108.0 * sc, 30.0 * sc);
+    draw_button(&s.d2d, rt, &p, hk_link_r, "快捷键设置", Some(VecIcon::Settings), BtnKind::Default, s.hovered == Some(HitId::OpenHotkeySettings), sc);
     s.hits.push((HitId::OpenHotkeySettings, hk_link_r));
 
     let gap = 16.0 * sc;
     let card_w = (inner_w - gap) * 0.5;
     let card_h = 128.0 * sc;
-    let y0 = 96.0 * sc;
+    let y0 = 78.0 * sc;
 
     let cards = [
-        (HitId::CardCapture, VecIcon::Capture, "区域截图", "框选任意区域或单击捕获窗口，支持放大镜取色", s.cfg.hotkey_capture.as_str(), 0, 0),
-        (HitId::CardScroll, VecIcon::Scroll, "长截图", "自动 / 手动滚动无缝拼接，实时缩略图预览", s.cfg.hotkey_scroll.as_str(), 1, 0),
-        (HitId::CardOcr, VecIcon::Ocr, "提取文字", "Windows 本地离线 OCR，支持长图分段识别", s.cfg.hotkey_ocr.as_str(), 0, 1),
-        (HitId::CardTranslate, VecIcon::Translate, "截图翻译", "框选识别文字并自动呼出翻译窗口对照译文", s.cfg.hotkey_translate.as_str(), 1, 1),
+        (HitId::CardCapture, VecIcon::Capture, "区域截图", "框选区域或单击窗口，支持取色", s.cfg.hotkey_capture.as_str(), 0, 0),
+        (HitId::CardScroll, VecIcon::Scroll, "长截图", "自动或手动滚动，实时预览拼接", s.cfg.hotkey_scroll.as_str(), 1, 0),
+        (HitId::CardOcr, VecIcon::Ocr, "提取文字", "本地离线识别，长图自动分段", s.cfg.hotkey_ocr.as_str(), 0, 1),
+        (HitId::CardTranslate, VecIcon::Translate, "截图翻译", "框选文字并自动对照翻译", s.cfg.hotkey_translate.as_str(), 1, 1),
     ];
 
     for (id, ic, title, desc, hk, col, row) in cards {
@@ -527,15 +519,30 @@ fn paint_home(
     let bar = FRect::new(cx + pad, ty, inner_w, 64.0 * sc);
     fill_round_rect(rt, bar, p.radius_lg * sc, p.bg_container);
     stroke_round_rect(rt, bar, p.radius_lg * sc, p.border_secondary, 1.0);
-    draw_text(&s.d2d, rt, "独立文本翻译窗口", FRect::new(bar.x + 18.0 * sc, bar.y + 12.0 * sc, 220.0 * sc, 20.0 * sc), 13.5 * sc, FontWeight::SemiBold, p.text, Align::Left, false);
-    draw_text(&s.d2d, rt, &format!("当前引擎: {} · 快捷键 {}", s.cfg.translate_engine.display_name(), s.cfg.hotkey_translate_window), FRect::new(bar.x + 18.0 * sc, bar.y + 34.0 * sc, 360.0 * sc, 18.0 * sc), 11.5 * sc, FontWeight::Normal, p.text_muted, Align::Left, false);
+    draw_text(&s.d2d, rt, "文本翻译", FRect::new(bar.x + 18.0 * sc, bar.y + 12.0 * sc, 200.0 * sc, 20.0 * sc), 13.5 * sc, FontWeight::SemiBold, p.text, Align::Left, false);
+    draw_text(&s.d2d, rt, s.cfg.translate_engine.display_name(), FRect::new(bar.x + 18.0 * sc, bar.y + 34.0 * sc, 260.0 * sc, 18.0 * sc), 11.5 * sc, FontWeight::Normal, p.text_muted, Align::Left, false);
+    let tr_hk = if s.cfg.hotkey_translate_window.trim().is_empty() {
+        "未设置"
+    } else {
+        s.cfg.hotkey_translate_window.as_str()
+    };
+    let thw = (s.d2d.measure_text_width(tr_hk, 11.0 * sc, FontWeight::Medium) + 16.0 * sc).max(58.0 * sc);
+    let thr = FRect::new(bar.x + bar.w - 116.0 * sc - thw - 12.0 * sc, bar.y + 20.0 * sc, thw, 24.0 * sc);
+    fill_round_rect(rt, thr, 5.0 * sc, p.bg_layout);
+    stroke_round_rect(rt, thr, 5.0 * sc, p.border, 1.0);
+    draw_text(&s.d2d, rt, tr_hk, thr, 11.0 * sc, FontWeight::Medium, p.text_secondary, Align::Center, false);
     let open_r = FRect::new(bar.x + bar.w - 116.0 * sc, bar.y + 16.0 * sc, 98.0 * sc, 32.0 * sc);
     draw_button(&s.d2d, rt, &p, open_r, "打开翻译", Some(VecIcon::Translate), BtnKind::Primary, s.hovered == Some(HitId::OpenTranslateWin), sc);
     s.hits.push((HitId::OpenTranslateWin, open_r));
 
-    // Lightweight runtime footer pill
+    // Minimal footer status line
     let ram = current_process_ram_mb();
-    let status = format!("● 运行中 · 内存占用 {ram:.1} MB · 系统 OCR 语言包 {} 个 · 关闭窗口可驻留托盘", s.ocr_lang_count);
+    let status = if s.cfg.show_tray_icon {
+        format!("内存 {ram:.1} MB")
+    } else {
+        format!("内存 {ram:.1} MB · 托盘已隐藏，重开 LiteShot 可唤出窗口")
+    };
+    let _ = s.ocr_lang_count;
     draw_text(&s.d2d, rt, &status, FRect::new(cx + pad, ch - 34.0 * sc, inner_w, 20.0 * sc), 11.5 * sc, FontWeight::Normal, p.text_muted, Align::Left, false);
 }
 
@@ -551,7 +558,7 @@ fn paint_settings(
     let pad = 28.0 * sc;
     let inner_w = cw - pad * 2.0;
 
-    let total_content_h = 840.0 * sc;
+    let total_content_h = 918.0 * sc;
     s.max_scroll = (total_content_h - ch + 20.0 * sc).max(0.0);
     s.scroll_y = s.scroll_y.clamp(0.0, s.max_scroll);
 
@@ -562,7 +569,7 @@ fn paint_settings(
     y += 42.0 * sc;
 
     // 1. 外观与交互 card
-    let c1_h = 166.0 * sc;
+    let c1_h = 242.0 * sc;
     let c1 = FRect::new(cx + pad, y, inner_w, c1_h);
     fill_round_rect(rt, c1, p.radius_lg * sc, p.bg_container);
     stroke_round_rect(rt, c1, p.radius_lg * sc, p.border_secondary, 1.0);
@@ -587,13 +594,34 @@ fn paint_settings(
     s.hits.push((HitId::AccentBlue, r_blu));
 
     let row_y = c1.y + 120.0 * sc;
-    draw_text(&s.d2d, rt, "截图选项", FRect::new(c1.x + 18.0 * sc, row_y, 120.0 * sc, 28.0 * sc), 12.5 * sc, FontWeight::Normal, p.text_secondary, Align::Left, false);
-    let r_mag = FRect::new(c1.x + 150.0 * sc, row_y, 118.0 * sc, 28.0 * sc);
-    let r_tray = FRect::new(c1.x + 276.0 * sc, row_y, 134.0 * sc, 28.0 * sc);
-    draw_button(&s.d2d, rt, &p, r_mag, if s.cfg.show_magnifier { "放大镜: 开" } else { "放大镜: 关" }, None, if s.cfg.show_magnifier { BtnKind::ActiveSoft } else { BtnKind::Default }, s.hovered == Some(HitId::ToggleMagnifier), sc);
-    draw_button(&s.d2d, rt, &p, r_tray, if s.cfg.close_to_tray { "关闭最小化托盘: 开" } else { "关闭直接退出" }, None, if s.cfg.close_to_tray { BtnKind::ActiveSoft } else { BtnKind::Default }, s.hovered == Some(HitId::ToggleCloseToTray), sc);
-    s.hits.push((HitId::ToggleMagnifier, r_mag));
-    s.hits.push((HitId::ToggleCloseToTray, r_tray));
+    draw_text(&s.d2d, rt, "取色放大镜", FRect::new(c1.x + 18.0 * sc, row_y, 120.0 * sc, 28.0 * sc), 12.5 * sc, FontWeight::Normal, p.text_secondary, Align::Left, false);
+    let r_mshow = FRect::new(c1.x + 150.0 * sc, row_y, 70.0 * sc, 28.0 * sc);
+    let r_mhide = FRect::new(c1.x + 228.0 * sc, row_y, 70.0 * sc, 28.0 * sc);
+    draw_button(&s.d2d, rt, &p, r_mshow, "显示", None, if s.cfg.show_magnifier { BtnKind::ActiveSoft } else { BtnKind::Default }, s.hovered == Some(HitId::ToggleMagnifierShow), sc);
+    draw_button(&s.d2d, rt, &p, r_mhide, "隐藏", None, if !s.cfg.show_magnifier { BtnKind::ActiveSoft } else { BtnKind::Default }, s.hovered == Some(HitId::ToggleMagnifierHide), sc);
+    s.hits.push((HitId::ToggleMagnifierShow, r_mshow));
+    s.hits.push((HitId::ToggleMagnifierHide, r_mhide));
+
+    let row_y = c1.y + 158.0 * sc;
+    draw_text(&s.d2d, rt, "托盘图标", FRect::new(c1.x + 18.0 * sc, row_y, 120.0 * sc, 28.0 * sc), 12.5 * sc, FontWeight::Normal, p.text_secondary, Align::Left, false);
+    let r_tshow = FRect::new(c1.x + 150.0 * sc, row_y, 70.0 * sc, 28.0 * sc);
+    let r_thide = FRect::new(c1.x + 228.0 * sc, row_y, 70.0 * sc, 28.0 * sc);
+    draw_button(&s.d2d, rt, &p, r_tshow, "显示", None, if s.cfg.show_tray_icon { BtnKind::ActiveSoft } else { BtnKind::Default }, s.hovered == Some(HitId::ToggleTrayShow), sc);
+    draw_button(&s.d2d, rt, &p, r_thide, "隐藏", None, if !s.cfg.show_tray_icon { BtnKind::ActiveSoft } else { BtnKind::Default }, s.hovered == Some(HitId::ToggleTrayHide), sc);
+    s.hits.push((HitId::ToggleTrayShow, r_tshow));
+    s.hits.push((HitId::ToggleTrayHide, r_thide));
+    if !s.cfg.show_tray_icon {
+        draw_text(&s.d2d, rt, "快捷键仍生效，重开 LiteShot 可唤出窗口", FRect::new(c1.x + 310.0 * sc, row_y, (c1.w - 324.0 * sc).max(80.0), 28.0 * sc), 11.5 * sc, FontWeight::Normal, p.text_muted, Align::Left, false);
+    }
+
+    let row_y = c1.y + 196.0 * sc;
+    draw_text(&s.d2d, rt, "关闭窗口", FRect::new(c1.x + 18.0 * sc, row_y, 120.0 * sc, 28.0 * sc), 12.5 * sc, FontWeight::Normal, p.text_secondary, Align::Left, false);
+    let r_hide = FRect::new(c1.x + 150.0 * sc, row_y, 98.0 * sc, 28.0 * sc);
+    let r_quit = FRect::new(c1.x + 256.0 * sc, row_y, 88.0 * sc, 28.0 * sc);
+    draw_button(&s.d2d, rt, &p, r_hide, "隐藏到后台", None, if s.cfg.close_to_tray { BtnKind::ActiveSoft } else { BtnKind::Default }, s.hovered == Some(HitId::ToggleCloseToTray), sc);
+    draw_button(&s.d2d, rt, &p, r_quit, "直接退出", None, if !s.cfg.close_to_tray { BtnKind::ActiveSoft } else { BtnKind::Default }, s.hovered == Some(HitId::ToggleCloseQuit), sc);
+    s.hits.push((HitId::ToggleCloseToTray, r_hide));
+    s.hits.push((HitId::ToggleCloseQuit, r_quit));
 
     y += c1_h + 16.0 * sc;
 
@@ -601,15 +629,20 @@ fn paint_settings(
     let hk_rows = [
         (0u8, "区域截图", s.cfg.hotkey_capture.as_str()),
         (1, "长截图", s.cfg.hotkey_scroll.as_str()),
-        (2, "提取文字 (OCR)", s.cfg.hotkey_ocr.as_str()),
+        (2, "提取文字", s.cfg.hotkey_ocr.as_str()),
         (3, "截图翻译", s.cfg.hotkey_translate.as_str()),
-        (4, "独立翻译窗口", s.cfg.hotkey_translate_window.as_str()),
+        (4, "文本翻译", s.cfg.hotkey_translate_window.as_str()),
     ];
     let c2_h = 46.0 * sc + hk_rows.len() as f32 * 36.0 * sc + 12.0 * sc;
     let c2 = FRect::new(cx + pad, y, inner_w, c2_h);
     fill_round_rect(rt, c2, p.radius_lg * sc, p.bg_container);
     stroke_round_rect(rt, c2, p.radius_lg * sc, p.border_secondary, 1.0);
-    draw_text(&s.d2d, rt, "全局快捷键（点击录制 · 支持 PrtSc · Backspace 清空 · Esc 取消）", FRect::new(c2.x + 18.0 * sc, c2.y + 12.0 * sc, inner_w - 130.0 * sc, 22.0 * sc), 13.5 * sc, FontWeight::SemiBold, p.text, Align::Left, false);
+    let hk_title = if s.recording_hotkey.is_some() {
+        "全局快捷键（支持 PrtSc，Backspace 清空，Esc 取消）"
+    } else {
+        "全局快捷键"
+    };
+    draw_text(&s.d2d, rt, hk_title, FRect::new(c2.x + 18.0 * sc, c2.y + 12.0 * sc, inner_w - 130.0 * sc, 22.0 * sc), 13.5 * sc, FontWeight::SemiBold, p.text, Align::Left, false);
     let reset_r = FRect::new(c2.x + c2.w - 94.0 * sc, c2.y + 10.0 * sc, 76.0 * sc, 24.0 * sc);
     draw_button(&s.d2d, rt, &p, reset_r, "恢复默认", None, BtnKind::Ghost, s.hovered == Some(HitId::ResetHotkeys), sc);
     s.hits.push((HitId::ResetHotkeys, reset_r));
@@ -621,7 +654,7 @@ fn paint_settings(
             draw_text(&s.d2d, rt, "已被占用", FRect::new(c2.x + c2.w - 252.0 * sc, ry, 68.0 * sc, 28.0 * sc), 11.5 * sc, FontWeight::Medium, p.error, Align::Left, false);
         }
         let btn_lbl = if s.recording_hotkey == Some(*id) {
-            "请按下组合键…"
+            "按下组合键"
         } else if val.trim().is_empty() {
             "未设置"
         } else {
@@ -646,11 +679,11 @@ fn paint_settings(
     let c3 = FRect::new(cx + pad, y, inner_w, c3_h);
     fill_round_rect(rt, c3, p.radius_lg * sc, p.bg_container);
     stroke_round_rect(rt, c3, p.radius_lg * sc, p.border_secondary, 1.0);
-    draw_text(&s.d2d, rt, "文字识别与翻译服务", FRect::new(c3.x + 18.0 * sc, c3.y + 12.0 * sc, 240.0 * sc, 22.0 * sc), 13.5 * sc, FontWeight::SemiBold, p.text, Align::Left, false);
+    draw_text(&s.d2d, rt, "识别与翻译", FRect::new(c3.x + 18.0 * sc, c3.y + 12.0 * sc, 240.0 * sc, 22.0 * sc), 13.5 * sc, FontWeight::SemiBold, p.text, Align::Left, false);
 
     let ry1 = c3.y + 44.0 * sc;
-    draw_text(&s.d2d, rt, "默认 OCR 语言", FRect::new(c3.x + 18.0 * sc, ry1, 120.0 * sc, 28.0 * sc), 12.5 * sc, FontWeight::Normal, p.text_secondary, Align::Left, false);
-    let ocr_lbl = if s.cfg.ocr_lang == "auto" { "自动 (优先中文)" } else { s.cfg.ocr_lang.as_str() };
+    draw_text(&s.d2d, rt, "识别语言", FRect::new(c3.x + 18.0 * sc, ry1, 120.0 * sc, 28.0 * sc), 12.5 * sc, FontWeight::Normal, p.text_secondary, Align::Left, false);
+    let ocr_lbl = if s.cfg.ocr_lang == "auto" { "自动（中文优先）" } else { s.cfg.ocr_lang.as_str() };
     let r_ocr = FRect::new(c3.x + 150.0 * sc, ry1, 180.0 * sc, 28.0 * sc);
     draw_button(&s.d2d, rt, &p, r_ocr, ocr_lbl, Some(VecIcon::ChevronDown), BtnKind::Default, s.hovered == Some(HitId::OcrLangSelect), sc);
     s.hits.push((HitId::OcrLangSelect, r_ocr));
@@ -662,7 +695,7 @@ fn paint_settings(
     s.hits.push((HitId::TrEngineSelect, r_eng));
 
     let ry3 = c3.y + 120.0 * sc;
-    draw_text(&s.d2d, rt, "默认语言对", FRect::new(c3.x + 18.0 * sc, ry3, 120.0 * sc, 28.0 * sc), 12.5 * sc, FontWeight::Normal, p.text_secondary, Align::Left, false);
+    draw_text(&s.d2d, rt, "翻译语言", FRect::new(c3.x + 18.0 * sc, ry3, 120.0 * sc, 28.0 * sc), 12.5 * sc, FontWeight::Normal, p.text_secondary, Align::Left, false);
     let r_src = FRect::new(c3.x + 150.0 * sc, ry3, 108.0 * sc, 28.0 * sc);
     let r_tgt = FRect::new(c3.x + 286.0 * sc, ry3, 108.0 * sc, 28.0 * sc);
     draw_button(&s.d2d, rt, &p, r_src, lang_label(&s.cfg.translate_source), Some(VecIcon::ChevronDown), BtnKind::Default, s.hovered == Some(HitId::TrSourceSelect), sc);
@@ -675,9 +708,9 @@ fn paint_settings(
     let field_x = c3.x + 150.0 * sc;
     let field_w = (c3.w - 168.0 * sc).max(160.0);
     let edit_specs = [
-        (c3.y + 158.0 * sc, "自定义 API 地址", s.edit_url),
-        (c3.y + 192.0 * sc, "API Key (可选)", s.edit_key),
-        (c3.y + 226.0 * sc, "模型名称", s.edit_model),
+        (c3.y + 158.0 * sc, "API 地址", s.edit_url),
+        (c3.y + 192.0 * sc, "API Key", s.edit_key),
+        (c3.y + 226.0 * sc, "模型", s.edit_model),
     ];
     for (fy, flabel, eh) in edit_specs {
         draw_text(&s.d2d, rt, flabel, FRect::new(c3.x + 18.0 * sc, fy, 126.0 * sc, 26.0 * sc), 12.0 * sc, FontWeight::Normal, p.text_secondary, Align::Left, false);
@@ -704,16 +737,16 @@ fn paint_settings(
     draw_text(&s.d2d, rt, "长截图与保存", FRect::new(c4.x + 18.0 * sc, c4.y + 12.0 * sc, 200.0 * sc, 22.0 * sc), 13.5 * sc, FontWeight::SemiBold, p.text, Align::Left, false);
 
     let ry1 = c4.y + 44.0 * sc;
-    draw_text(&s.d2d, rt, "默认滚动模式", FRect::new(c4.x + 18.0 * sc, ry1, 120.0 * sc, 28.0 * sc), 12.5 * sc, FontWeight::Normal, p.text_secondary, Align::Left, false);
-    let r_auto = FRect::new(c4.x + 150.0 * sc, ry1, 88.0 * sc, 28.0 * sc);
-    let r_man = FRect::new(c4.x + 246.0 * sc, ry1, 88.0 * sc, 28.0 * sc);
-    draw_button(&s.d2d, rt, &p, r_auto, "自动滚动", None, if s.cfg.scroll_mode == ScrollMode::Auto { BtnKind::ActiveSoft } else { BtnKind::Default }, s.hovered == Some(HitId::ToggleScrollAuto), sc);
-    draw_button(&s.d2d, rt, &p, r_man, "手动滚动", None, if s.cfg.scroll_mode == ScrollMode::Manual { BtnKind::ActiveSoft } else { BtnKind::Default }, s.hovered == Some(HitId::ToggleScrollManual), sc);
+    draw_text(&s.d2d, rt, "滚动模式", FRect::new(c4.x + 18.0 * sc, ry1, 120.0 * sc, 28.0 * sc), 12.5 * sc, FontWeight::Normal, p.text_secondary, Align::Left, false);
+    let r_auto = FRect::new(c4.x + 150.0 * sc, ry1, 70.0 * sc, 28.0 * sc);
+    let r_man = FRect::new(c4.x + 228.0 * sc, ry1, 70.0 * sc, 28.0 * sc);
+    draw_button(&s.d2d, rt, &p, r_auto, "自动", None, if s.cfg.scroll_mode == ScrollMode::Auto { BtnKind::ActiveSoft } else { BtnKind::Default }, s.hovered == Some(HitId::ToggleScrollAuto), sc);
+    draw_button(&s.d2d, rt, &p, r_man, "手动", None, if s.cfg.scroll_mode == ScrollMode::Manual { BtnKind::ActiveSoft } else { BtnKind::Default }, s.hovered == Some(HitId::ToggleScrollManual), sc);
     s.hits.push((HitId::ToggleScrollAuto, r_auto));
     s.hits.push((HitId::ToggleScrollManual, r_man));
 
     let ry2 = c4.y + 84.0 * sc;
-    draw_text(&s.d2d, rt, "默认保存目录", FRect::new(c4.x + 18.0 * sc, ry2, 120.0 * sc, 28.0 * sc), 12.5 * sc, FontWeight::Normal, p.text_secondary, Align::Left, false);
+    draw_text(&s.d2d, rt, "保存目录", FRect::new(c4.x + 18.0 * sc, ry2, 120.0 * sc, 28.0 * sc), 12.5 * sc, FontWeight::Normal, p.text_secondary, Align::Left, false);
     draw_text(&s.d2d, rt, &s.cfg.save_dir, FRect::new(c4.x + 150.0 * sc, ry2, (c4.w - 320.0 * sc).max(80.0), 28.0 * sc), 12.0 * sc, FontWeight::Normal, p.text_muted, Align::Left, false);
     let r_br = FRect::new(c4.x + c4.w - 156.0 * sc, ry2, 66.0 * sc, 28.0 * sc);
     let r_op = FRect::new(c4.x + c4.w - 82.0 * sc, ry2, 64.0 * sc, 28.0 * sc);
@@ -757,14 +790,13 @@ fn paint_about(
         draw_bitmap(rt, bmp, FRect::new(card.x + (card.w - 58.0 * sc) * 0.5, card.y + 34.0 * sc, 58.0 * sc, 58.0 * sc), None, false);
     }
     draw_text(&s.d2d, rt, "LiteShot", FRect::new(card.x, card.y + 104.0 * sc, card.w, 32.0 * sc), 22.0 * sc, FontWeight::Bold, p.primary, Align::Center, false);
-    draw_text(&s.d2d, rt, "版本 v0.1.0  ·  纯 Rust 原生轻量截图工具", FRect::new(card.x, card.y + 138.0 * sc, card.w, 22.0 * sc), 12.5 * sc, FontWeight::Normal, p.text_secondary, Align::Center, false);
+    draw_text(&s.d2d, rt, "版本 0.1.0", FRect::new(card.x, card.y + 138.0 * sc, card.w, 22.0 * sc), 12.5 * sc, FontWeight::Normal, p.text_secondary, Align::Center, false);
 
     draw_line(rt, card.x + 60.0 * sc, card.y + 176.0 * sc, card.x + card.w - 60.0 * sc, card.y + 176.0 * sc, p.border_secondary, 1.0);
 
     let info_lines = [
-        "核心功能：区域截图 · 滚动长截图 · 本地 OCR 提取文字 · 在线翻译",
-        "技术栈：Rust + Win32 + Direct2D / DirectWrite + Windows Media OCR",
-        "特点：单文件绿色免安装 · 无 Qt / Electron / WebView2 依赖 · 低内存常驻",
+        "截图、长截图、文字识别与翻译。",
+        "本地运行，无需安装，配置保存在 %APPDATA%\\LiteShot。",
     ];
     for (i, line) in info_lines.iter().enumerate() {
         draw_text(
@@ -889,15 +921,39 @@ fn handle_click(hit: HitId) {
                 apply_config_change(s);
             }
         }),
-        HitId::ToggleMagnifier => MAIN_WIN.with(|slot| {
+        HitId::ToggleMagnifierShow => MAIN_WIN.with(|slot| {
             if let Some(s) = slot.borrow_mut().as_mut() {
-                s.cfg.show_magnifier = !s.cfg.show_magnifier;
+                s.cfg.show_magnifier = true;
+                apply_config_change(s);
+            }
+        }),
+        HitId::ToggleMagnifierHide => MAIN_WIN.with(|slot| {
+            if let Some(s) = slot.borrow_mut().as_mut() {
+                s.cfg.show_magnifier = false;
+                apply_config_change(s);
+            }
+        }),
+        HitId::ToggleTrayShow => MAIN_WIN.with(|slot| {
+            if let Some(s) = slot.borrow_mut().as_mut() {
+                s.cfg.show_tray_icon = true;
+                apply_config_change(s);
+            }
+        }),
+        HitId::ToggleTrayHide => MAIN_WIN.with(|slot| {
+            if let Some(s) = slot.borrow_mut().as_mut() {
+                s.cfg.show_tray_icon = false;
                 apply_config_change(s);
             }
         }),
         HitId::ToggleCloseToTray => MAIN_WIN.with(|slot| {
             if let Some(s) = slot.borrow_mut().as_mut() {
-                s.cfg.close_to_tray = !s.cfg.close_to_tray;
+                s.cfg.close_to_tray = true;
+                apply_config_change(s);
+            }
+        }),
+        HitId::ToggleCloseQuit => MAIN_WIN.with(|slot| {
+            if let Some(s) = slot.borrow_mut().as_mut() {
+                s.cfg.close_to_tray = false;
                 apply_config_change(s);
             }
         }),
@@ -946,7 +1002,7 @@ fn handle_click(hit: HitId) {
             });
             if let Some((hwnd, r)) = info {
                 let langs = available_languages();
-                let mut labels = vec!["自动 (优先中文)".to_string()];
+                let mut labels = vec!["自动（中文优先）".to_string()];
                 for l in &langs {
                     labels.push(format!("{} ({})", l.display_name, l.tag));
                 }

@@ -231,7 +231,7 @@ fn parse_url(url: &str) -> Result<(bool, String, u16, String), String> {
     } else if let Some(r) = url.strip_prefix("http://") {
         (false, r)
     } else {
-        return Err("API 地址必须以 http:// 或 https:// 开头".to_string());
+        return Err("API 地址要以 http:// 或 https:// 开头".to_string());
     };
     let (authority, path) = match rest.find('/') {
         Some(idx) => (&rest[..idx], &rest[idx..]),
@@ -299,7 +299,7 @@ fn winhttp_request(
 
         let conn = WinHttpConnect(session, PCWSTR(w_host.as_ptr()), port, 0);
         if conn.is_null() {
-            return Err(format!("连接服务器失败: {host}"));
+            return Err(format!("连不上服务器：{host}"));
         }
         let _conn_guard = HttpHandle(conn);
 
@@ -423,7 +423,7 @@ fn translate_openai_compat(
 ) -> Result<String, String> {
     let base = cfg.custom_api_url.trim().trim_end_matches('/');
     if base.is_empty() {
-        return Err("请先在设置中填写自定义 API 地址".to_string());
+        return Err("还没填 API 地址，先去「设置」里补上".to_string());
     }
     let url = if base.ends_with("/chat/completions") {
         base.to_string()
