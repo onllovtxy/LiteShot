@@ -110,6 +110,7 @@ pub fn open_ocr_window(cfg: AppConfig, image: ImageBuf) -> Result<(), String> {
     let scale = dpi_scale_for_window(hwnd);
     enable_dark_titlebar(hwnd, palette.is_dark);
     enable_rounded_corners(hwnd);
+    crate::win_util::set_caption_color(hwnd, palette.bg_container.to_colorref());
     if let Some(ic) = create_app_hicon(32, palette.primary) {
         unsafe {
             SendMessageW(hwnd, windows::Win32::UI::WindowsAndMessaging::WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(ic.0 as isize)));
@@ -231,6 +232,7 @@ pub fn update_ocr_theme(cfg: &AppConfig) {
                 let _ = DeleteObject(s.edit_bg_brush.into());
                 s.edit_bg_brush = CreateSolidBrush(COLORREF(s.palette.bg_container.to_colorref()));
                 enable_dark_titlebar(s.hwnd, s.palette.is_dark);
+                crate::win_util::set_caption_color(s.hwnd, s.palette.bg_container.to_colorref());
                 let _ = InvalidateRect(Some(s.hwnd), None, true);
                 let _ = InvalidateRect(Some(s.edit_hwnd), None, true);
             }

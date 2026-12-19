@@ -85,6 +85,7 @@ pub fn open_translate_window(cfg: AppConfig, initial_text: Option<String>) -> Re
                 s.cfg = cfg.clone();
                 s.palette = Palette::from_config(cfg.theme, cfg.accent);
                 enable_dark_titlebar(s.hwnd, s.palette.is_dark);
+                crate::win_util::set_caption_color(s.hwnd, s.palette.bg_container.to_colorref());
                 if let Some(ref txt) = initial_text {
                     s.suppress_change = true;
                     set_window_text(s.src_edit, &txt.replace('\n', "\r\n"));
@@ -137,6 +138,7 @@ pub fn open_translate_window(cfg: AppConfig, initial_text: Option<String>) -> Re
     let scale = dpi_scale_for_window(hwnd);
     enable_dark_titlebar(hwnd, palette.is_dark);
     enable_rounded_corners(hwnd);
+    crate::win_util::set_caption_color(hwnd, palette.bg_container.to_colorref());
     if let Some(ic) = create_app_hicon(32, palette.primary) {
         unsafe {
             SendMessageW(hwnd, windows::Win32::UI::WindowsAndMessaging::WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(ic.0 as isize)));
@@ -273,6 +275,7 @@ pub fn update_translate_theme(cfg: &AppConfig) {
                 let _ = DeleteObject(s.bg_brush.into());
                 s.bg_brush = CreateSolidBrush(COLORREF(s.palette.bg_container.to_colorref()));
                 enable_dark_titlebar(s.hwnd, s.palette.is_dark);
+                crate::win_util::set_caption_color(s.hwnd, s.palette.bg_container.to_colorref());
                 let _ = InvalidateRect(Some(s.hwnd), None, true);
                 let _ = InvalidateRect(Some(s.src_edit), None, true);
                 let _ = InvalidateRect(Some(s.dst_edit), None, true);

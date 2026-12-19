@@ -10,8 +10,8 @@ use crate::theme::Palette;
 use crate::translate::{lang_label, SOURCE_LANGS, TARGET_LANGS};
 use crate::win_util::{
     current_process_ram_mb, dpi_scale_for_window, enable_dark_titlebar, enable_rounded_corners,
-    format_vk_hotkey, open_folder, read_window_text, register_window_class_default,
-    set_window_text, wide_null,
+    extend_frame_top_1px, format_vk_hotkey, is_autostart_enabled, open_folder, read_window_text,
+    register_window_class_default, set_autostart_enabled, set_window_text, wide_null,
 };
 use std::cell::RefCell;
 use windows::core::{w, PCWSTR};
@@ -28,13 +28,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, GetClientRect,
-    SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, TrackPopupMenu,
-    EN_CHANGE, ES_AUTOHSCROLL, ES_PASSWORD, HMENU, ICON_BIG, ICON_SMALL, MF_STRING, MINMAXINFO,
-    SW_HIDE, SW_RESTORE, SW_SHOW, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, WM_CLOSE,
+    GetSystemMetrics, IsZoomed, PostMessageW, SendMessageW, SetForegroundWindow, SetWindowPos,
+    ShowWindow, TrackPopupMenu, EN_CHANGE, ES_AUTOHSCROLL, ES_PASSWORD, HMENU, ICON_BIG,
+    ICON_SMALL, MF_STRING, MINMAXINFO, NCCALCSIZE_PARAMS, SM_CXFRAME, SM_CXPADDEDBORDER,
+    SM_CYFRAME, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE,
+    SW_MINIMIZE, SW_RESTORE, SW_SHOW, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, WM_CLOSE,
     WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN,
-    WM_KEYUP, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETFONT, WM_SIZE,
-    WM_SYSKEYDOWN, WM_SYSKEYUP, WS_CHILD,
-    WS_EX_WINDOWEDGE, WS_OVERLAPPEDWINDOW,
+    WM_KEYUP, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT,
+    WM_SETFONT, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_CHILD, WS_EX_WINDOWEDGE,
+    WS_OVERLAPPEDWINDOW,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +65,8 @@ enum HitId {
     ToggleTrayHide,
     ToggleCloseToTray,
     ToggleCloseQuit,
+    ToggleAutostartOn,
+    ToggleAutostartOff,
     ToggleScrollAuto,
     ToggleScrollManual,
     OcrLangSelect,
@@ -74,6 +78,9 @@ enum HitId {
     OpenHotkeySettings,
     BrowseSaveDir,
     OpenSaveDir,
+    WinMin,
+    WinMax,
+    WinClose,
 }
 
 const ID_EDIT_URL: usize = 501;
@@ -94,6 +101,7 @@ struct MainWinState {
     hovered: Option<HitId>,
     recording_hotkey: Option<u8>,
     hotkey_ok: [bool; 5],
+    autostart_on: bool,
     scroll_y: f32,
     max_scroll: f32,
     toast: Option<(String, std::time::Instant)>,
@@ -112,7 +120,7 @@ thread_local! {
     static MAIN_CLASS_INIT: RefCell<bool> = const { RefCell::new(false) };
 }
 
-pub fn create_main_window(cfg: AppConfig) -> Result<HWND, String> {
+pub fn create_main_window(cfg: AppConfig, show_initially: bool) -> Result<HWND, String> {
     MAIN_CLASS_INIT.with(|init| {
         if !*init.borrow() {
             register_window_class_default(w!("LiteShotMainWin"), Some(main_wnd_proc));
@@ -156,6 +164,18 @@ pub fn create_main_window(cfg: AppConfig) -> Result<HWND, String> {
     let scale = dpi_scale_for_window(hwnd);
     enable_dark_titlebar(hwnd, palette.is_dark);
     enable_rounded_corners(hwnd);
+    extend_frame_top_1px(hwnd);
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+        );
+    }
     if let Some(ic) = create_app_hicon(32, palette.primary) {
         unsafe {
             SendMessageW(hwnd, windows::Win32::UI::WindowsAndMessaging::WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(ic.0 as isize)));
@@ -222,6 +242,7 @@ pub fn create_main_window(cfg: AppConfig) -> Result<HWND, String> {
         let _ = GetClientRect(hwnd, &mut cr);
     }
     let ocr_lang_count = available_languages().len();
+    let autostart_on = is_autostart_enabled();
 
     MAIN_WIN.with(|slot| {
         *slot.borrow_mut() = Some(MainWinState {
@@ -238,6 +259,7 @@ pub fn create_main_window(cfg: AppConfig) -> Result<HWND, String> {
             hovered: None,
             recording_hotkey: None,
             hotkey_ok: [true; 5],
+            autostart_on,
             scroll_y: 0.0,
             max_scroll: 0.0,
             toast: None,
@@ -251,10 +273,12 @@ pub fn create_main_window(cfg: AppConfig) -> Result<HWND, String> {
         });
     });
 
-    unsafe {
-        let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetForegroundWindow(hwnd);
-        let _ = InvalidateRect(Some(hwnd), None, false);
+    if show_initially {
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(hwnd);
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
     }
     Ok(hwnd)
 }
@@ -443,11 +467,67 @@ fn paint_main(s: &mut MainWinState) {
         }
     }
 
-    // Toast notification pill at top-right if recent
+    // Seamless top-right window controls (replaces native OS caption bar).
+    let cb_w = 44.0 * sc;
+    let cb_h = 32.0 * sc;
+    let r_close = FRect::new(w as f32 - cb_w, 0.0, cb_w, cb_h);
+    let r_max = FRect::new(w as f32 - cb_w * 2.0, 0.0, cb_w, cb_h);
+    let r_min = FRect::new(w as f32 - cb_w * 3.0, 0.0, cb_w, cb_h);
+    let maximized = unsafe { IsZoomed(s.hwnd).as_bool() };
+
+    if s.hovered == Some(HitId::WinMin) {
+        fill_rect(rt, r_min, p.bg_hover);
+    }
+    let min_col = p.text_secondary;
+    draw_line(
+        rt,
+        r_min.x + (cb_w - 10.0 * sc) * 0.5,
+        r_min.y + cb_h * 0.5,
+        r_min.x + (cb_w + 10.0 * sc) * 0.5,
+        r_min.y + cb_h * 0.5,
+        min_col,
+        1.1 * sc,
+    );
+
+    if s.hovered == Some(HitId::WinMax) {
+        fill_rect(rt, r_max, p.bg_hover);
+    }
+    let sq = 9.0 * sc;
+    let mx = r_max.x + (cb_w - sq) * 0.5;
+    let my = r_max.y + (cb_h - sq) * 0.5;
+    if maximized {
+        crate::d2d::stroke_rect(rt, FRect::new(mx + 1.8 * sc, my - 1.5 * sc, sq - 1.0 * sc, sq - 1.0 * sc), p.text_secondary, 1.0 * sc);
+        fill_rect(rt, FRect::new(mx - 0.5 * sc, my + 0.8 * sc, sq - 0.6 * sc, sq - 0.6 * sc), p.bg_layout);
+        crate::d2d::stroke_rect(rt, FRect::new(mx - 0.5 * sc, my + 0.8 * sc, sq - 0.6 * sc, sq - 0.6 * sc), p.text_secondary, 1.0 * sc);
+    } else {
+        crate::d2d::stroke_rect(rt, FRect::new(mx, my, sq, sq), p.text_secondary, 1.1 * sc);
+    }
+
+    let close_hov = s.hovered == Some(HitId::WinClose);
+    if close_hov {
+        fill_rect(rt, r_close, crate::theme::Rgba::hex(0xE81123));
+    }
+    let x_col = if close_hov { crate::theme::Rgba::rgb(255, 255, 255) } else { p.text_secondary };
+    let x_s = 4.6 * sc;
+    let xcx = r_close.x + cb_w * 0.5;
+    let xcy = r_close.y + cb_h * 0.5;
+    draw_line(rt, xcx - x_s, xcy - x_s, xcx + x_s, xcy + x_s, x_col, 1.15 * sc);
+    draw_line(rt, xcx + x_s, xcy - x_s, xcx - x_s, xcy + x_s, x_col, 1.15 * sc);
+
+    s.hits.push((HitId::WinMin, r_min));
+    s.hits.push((HitId::WinMax, r_max));
+    s.hits.push((HitId::WinClose, r_close));
+
+    // Subtle 1px outer border when unmaximized for crisp separation on matching desktop wallpapers.
+    if !maximized {
+        stroke_round_rect(rt, FRect::new(0.5, 0.5, w as f32 - 1.0, h as f32 - 1.0), 8.0 * sc, p.border_secondary, 1.0);
+    }
+
+    // Toast notification pill at top-right if recent (placed below caption buttons)
     if let Some((ref msg, t)) = s.toast {
         if t.elapsed().as_secs_f32() < 2.6 {
             let tw = s.d2d.measure_text_width(msg, 12.0 * sc, FontWeight::Medium) + 32.0 * sc;
-            let tr = FRect::new(w as f32 - tw - 24.0 * sc, 18.0 * sc, tw, 32.0 * sc);
+            let tr = FRect::new(w as f32 - tw - 24.0 * sc, 40.0 * sc, tw, 32.0 * sc);
             fill_round_rect(rt, tr, 16.0 * sc, p.bg_elevated);
             stroke_round_rect(rt, tr, 16.0 * sc, p.primary_border, 1.0);
             fill_circle(rt, tr.x + 14.0 * sc, tr.y + tr.h * 0.5, 3.5 * sc, p.success);
@@ -470,15 +550,15 @@ fn paint_home(
     let pad = 28.0 * sc;
     let inner_w = cw - pad * 2.0;
 
-    draw_text(&s.d2d, rt, "快捷操作", FRect::new(cx + pad, 28.0 * sc, inner_w - 130.0 * sc, 32.0 * sc), 20.0 * sc, FontWeight::Bold, p.text, Align::Left, false);
-    let hk_link_r = FRect::new(cx + cw - pad - 108.0 * sc, 28.0 * sc, 108.0 * sc, 30.0 * sc);
+    draw_text(&s.d2d, rt, "快捷操作", FRect::new(cx + pad, 38.0 * sc, inner_w - 130.0 * sc, 32.0 * sc), 20.0 * sc, FontWeight::Bold, p.text, Align::Left, false);
+    let hk_link_r = FRect::new(cx + cw - pad - 108.0 * sc, 40.0 * sc, 108.0 * sc, 30.0 * sc);
     draw_button(&s.d2d, rt, &p, hk_link_r, "快捷键设置", Some(VecIcon::Settings), BtnKind::Default, s.hovered == Some(HitId::OpenHotkeySettings), sc);
     s.hits.push((HitId::OpenHotkeySettings, hk_link_r));
 
     let gap = 16.0 * sc;
     let card_w = (inner_w - gap) * 0.5;
     let card_h = 128.0 * sc;
-    let y0 = 78.0 * sc;
+    let y0 = 90.0 * sc;
 
     let cards = [
         (HitId::CardCapture, VecIcon::Capture, "区域截图", "框选区域或单击窗口，支持取色", s.cfg.hotkey_capture.as_str(), 0, 0),
@@ -558,18 +638,18 @@ fn paint_settings(
     let pad = 28.0 * sc;
     let inner_w = cw - pad * 2.0;
 
-    let total_content_h = 918.0 * sc;
+    let total_content_h = 968.0 * sc;
     s.max_scroll = (total_content_h - ch + 20.0 * sc).max(0.0);
     s.scroll_y = s.scroll_y.clamp(0.0, s.max_scroll);
 
     let oy = -s.scroll_y;
-    let mut y = 24.0 * sc + oy;
+    let mut y = 36.0 * sc + oy;
 
     draw_text(&s.d2d, rt, "设置", FRect::new(cx + pad, y, inner_w, 28.0 * sc), 20.0 * sc, FontWeight::Bold, p.text, Align::Left, false);
     y += 42.0 * sc;
 
     // 1. 外观与交互 card
-    let c1_h = 242.0 * sc;
+    let c1_h = 280.0 * sc;
     let c1 = FRect::new(cx + pad, y, inner_w, c1_h);
     fill_round_rect(rt, c1, p.radius_lg * sc, p.bg_container);
     stroke_round_rect(rt, c1, p.radius_lg * sc, p.border_secondary, 1.0);
@@ -622,6 +702,15 @@ fn paint_settings(
     draw_button(&s.d2d, rt, &p, r_quit, "直接退出", None, if !s.cfg.close_to_tray { BtnKind::ActiveSoft } else { BtnKind::Default }, s.hovered == Some(HitId::ToggleCloseQuit), sc);
     s.hits.push((HitId::ToggleCloseToTray, r_hide));
     s.hits.push((HitId::ToggleCloseQuit, r_quit));
+
+    let row_y = c1.y + 234.0 * sc;
+    draw_text(&s.d2d, rt, "开机自启", FRect::new(c1.x + 18.0 * sc, row_y, 120.0 * sc, 28.0 * sc), 12.5 * sc, FontWeight::Normal, p.text_secondary, Align::Left, false);
+    let r_ason = FRect::new(c1.x + 150.0 * sc, row_y, 70.0 * sc, 28.0 * sc);
+    let r_asoff = FRect::new(c1.x + 228.0 * sc, row_y, 70.0 * sc, 28.0 * sc);
+    draw_button(&s.d2d, rt, &p, r_ason, "开启", None, if s.autostart_on { BtnKind::ActiveSoft } else { BtnKind::Default }, s.hovered == Some(HitId::ToggleAutostartOn), sc);
+    draw_button(&s.d2d, rt, &p, r_asoff, "关闭", None, if !s.autostart_on { BtnKind::ActiveSoft } else { BtnKind::Default }, s.hovered == Some(HitId::ToggleAutostartOff), sc);
+    s.hits.push((HitId::ToggleAutostartOn, r_ason));
+    s.hits.push((HitId::ToggleAutostartOff, r_asoff));
 
     y += c1_h + 16.0 * sc;
 
@@ -843,6 +932,10 @@ fn apply_config_change(s: &mut MainWinState) {
         let _ = DeleteObject(s.edit_brush.into());
         s.edit_brush = CreateSolidBrush(COLORREF(s.palette.bg_container.to_colorref()));
         enable_dark_titlebar(s.hwnd, s.palette.is_dark);
+        if let Some(ic) = create_app_hicon(32, s.palette.primary) {
+            SendMessageW(s.hwnd, windows::Win32::UI::WindowsAndMessaging::WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(ic.0 as isize)));
+            SendMessageW(s.hwnd, windows::Win32::UI::WindowsAndMessaging::WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(ic.0 as isize)));
+        }
         let _ = InvalidateRect(Some(s.hwnd), None, true);
     }
     post_event(AppEvent::ConfigUpdated(s.cfg.clone()));
@@ -955,6 +1048,54 @@ fn handle_click(hit: HitId) {
             if let Some(s) = slot.borrow_mut().as_mut() {
                 s.cfg.close_to_tray = false;
                 apply_config_change(s);
+            }
+        }),
+        HitId::ToggleAutostartOn => MAIN_WIN.with(|slot| {
+            if let Some(s) = slot.borrow_mut().as_mut() {
+                match set_autostart_enabled(true) {
+                    Ok(_) => s.autostart_on = true,
+                    Err(e) => s.toast = Some((e, std::time::Instant::now())),
+                }
+                unsafe {
+                    let _ = InvalidateRect(Some(s.hwnd), None, false);
+                }
+            }
+        }),
+        HitId::ToggleAutostartOff => MAIN_WIN.with(|slot| {
+            if let Some(s) = slot.borrow_mut().as_mut() {
+                match set_autostart_enabled(false) {
+                    Ok(_) => s.autostart_on = false,
+                    Err(e) => s.toast = Some((e, std::time::Instant::now())),
+                }
+                unsafe {
+                    let _ = InvalidateRect(Some(s.hwnd), None, false);
+                }
+            }
+        }),
+        HitId::WinMin => MAIN_WIN.with(|slot| {
+            if let Some(s) = slot.borrow().as_ref() {
+                unsafe {
+                    let _ = ShowWindow(s.hwnd, SW_MINIMIZE);
+                }
+            }
+        }),
+        HitId::WinMax => MAIN_WIN.with(|slot| {
+            if let Some(s) = slot.borrow().as_ref() {
+                unsafe {
+                    let cmd = if IsZoomed(s.hwnd).as_bool() {
+                        SW_RESTORE
+                    } else {
+                        SW_MAXIMIZE
+                    };
+                    let _ = ShowWindow(s.hwnd, cmd);
+                }
+            }
+        }),
+        HitId::WinClose => MAIN_WIN.with(|slot| {
+            if let Some(s) = slot.borrow().as_ref() {
+                unsafe {
+                    let _ = PostMessageW(Some(s.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
             }
         }),
         HitId::ToggleScrollAuto => MAIN_WIN.with(|slot| {
@@ -1107,6 +1248,62 @@ extern "system" fn main_wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_ERASEBKGND => LRESULT(1),
+        WM_NCCALCSIZE => {
+            if wparam.0 != 0 {
+                unsafe {
+                    if IsZoomed(hwnd).as_bool() {
+                        let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
+                        let fx = GetSystemMetrics(SM_CXFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+                        let fy = GetSystemMetrics(SM_CYFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+                        params.rgrc[0].left += fx;
+                        params.rgrc[0].top += fy;
+                        params.rgrc[0].right -= fx;
+                        params.rgrc[0].bottom -= fy;
+                    }
+                }
+                LRESULT(0)
+            } else {
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
+        }
+        WM_NCHITTEST => {
+            let mut pt = POINT {
+                x: (lparam.0 & 0xFFFF) as i16 as i32,
+                y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+            };
+            unsafe {
+                let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt);
+            }
+            let (w, h, sc, on_hit) = MAIN_WIN.with(|slot| {
+                let g = slot.borrow();
+                if let Some(s) = g.as_ref() {
+                    let over_btn = s.hits.iter().any(|(_, r)| r.contains(pt.x as f32, pt.y as f32));
+                    (s.size.0 as i32, s.size.1 as i32, s.scale, over_btn)
+                } else {
+                    (0, 0, 1.0, false)
+                }
+            });
+            let zoomed = unsafe { IsZoomed(hwnd).as_bool() };
+            let edge = (6.0 * sc) as i32;
+            if !zoomed && w > 0 && h > 0 {
+                let l = pt.x < edge;
+                let r = pt.x >= w - edge;
+                let t = pt.y < edge;
+                let b = pt.y >= h - edge;
+                if t && l { return LRESULT(13); } // HTTOPLEFT
+                if t && r { return LRESULT(14); } // HTTOPRIGHT
+                if b && l { return LRESULT(16); } // HTBOTTOMLEFT
+                if b && r { return LRESULT(17); } // HTBOTTOMRIGHT
+                if l { return LRESULT(10); }      // HTLEFT
+                if r { return LRESULT(11); }      // HTRIGHT
+                if t { return LRESULT(12); }      // HTTOP
+                if b { return LRESULT(15); }      // HTBOTTOM
+            }
+            if pt.y >= 0 && pt.y <= (36.0 * sc) as i32 && !on_hit {
+                return LRESULT(2); // HTCAPTION
+            }
+            LRESULT(1) // HTCLIENT
+        }
         WM_GETMINMAXINFO => {
             let sc = dpi_scale_for_window(hwnd);
             let mmi = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };

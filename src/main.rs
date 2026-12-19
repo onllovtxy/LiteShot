@@ -44,7 +44,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
     GetMessageW, PostQuitMessage, SetForegroundWindow, TrackPopupMenu, TranslateMessage,
     HICON, HWND_MESSAGE, MF_SEPARATOR, MF_STRING, MSG, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    TPM_RETURNCMD, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_RBUTTONUP,
+    TPM_RETURNCMD, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP,
 };
 
 const MENU_CAPTURE: usize = 1;
@@ -132,7 +132,8 @@ fn main() {
     }
     apply_hotkeys(msg_hwnd, &cfg);
 
-    if let Err(err) = create_main_window(cfg.clone()) {
+    let started_from_autostart = std::env::args().any(|a| a == "--autostart");
+    if let Err(err) = create_main_window(cfg.clone(), !started_from_autostart) {
         eprintln!("{err}");
         return;
     }
@@ -382,7 +383,7 @@ extern "system" fn msg_host_proc(
             let sub = lparam.0 as u32;
             if sub == WM_RBUTTONUP {
                 show_tray_menu(hwnd);
-            } else if sub == WM_LBUTTONDBLCLK {
+            } else if sub == WM_LBUTTONUP || sub == WM_LBUTTONDBLCLK {
                 show_main_window();
             }
             LRESULT(0)

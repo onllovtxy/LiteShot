@@ -3,8 +3,14 @@ use std::mem::size_of;
 use windows::core::{w, BOOL, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
-    DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS,
-    DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DwmExtendFrameIntoClientArea, DwmGetWindowAttribute, DwmSetWindowAttribute,
+    DWMWA_CAPTION_COLOR, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+};
+use windows::Win32::UI::Controls::MARGINS;
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
+    HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_SZ,
 };
 use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -94,6 +100,69 @@ pub fn enable_rounded_corners(hwnd: HWND) {
             &pref as *const _ as *const _,
             size_of::<u32>() as u32,
         );
+    }
+}
+
+pub fn set_caption_color(hwnd: HWND, colorref: u32) {
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CAPTION_COLOR,
+            &colorref as *const _ as *const _,
+            size_of::<u32>() as u32,
+        );
+    }
+}
+
+pub fn extend_frame_top_1px(hwnd: HWND) {
+    let margins = MARGINS {
+        cxLeftWidth: 0,
+        cxRightWidth: 0,
+        cyTopHeight: 1,
+        cyBottomHeight: 0,
+    };
+    unsafe {
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+    }
+}
+
+const RUN_KEY_PATH: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const RUN_VALUE_NAME: PCWSTR = w!("LiteShot");
+
+pub fn is_autostart_enabled() -> bool {
+    unsafe {
+        let mut hkey = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY_PATH, Some(0), KEY_READ, &mut hkey).is_err() {
+            return false;
+        }
+        let mut data_len = 0u32;
+        let ok = RegQueryValueExW(hkey, RUN_VALUE_NAME, None, None, None, Some(&mut data_len)).is_ok()
+            && data_len > 0;
+        let _ = RegCloseKey(hkey);
+        ok
+    }
+}
+
+pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
+    unsafe {
+        let mut hkey = HKEY::default();
+        RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY_PATH, Some(0), KEY_SET_VALUE, &mut hkey)
+            .ok()
+            .map_err(|e| format!("打开开机启动项失败：{e}"))?;
+        let res = if enabled {
+            let exe = std::env::current_exe().map_err(|e| format!("获取程序路径失败：{e}"))?;
+            let cmd = format!("\"{}\" --autostart", exe.to_string_lossy());
+            let wide = wide_null(&cmd);
+            let bytes = std::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
+            RegSetValueExW(hkey, RUN_VALUE_NAME, Some(0), REG_SZ, Some(bytes))
+                .ok()
+                .map_err(|e| format!("写入开机启动项失败：{e}"))
+        } else {
+            let _ = RegDeleteValueW(hkey, RUN_VALUE_NAME);
+            Ok(())
+        };
+        let _ = RegCloseKey(hkey);
+        res
     }
 }
 
