@@ -13,7 +13,7 @@ use crate::win_util::{
     register_window_class,
 };
 use std::cell::RefCell;
-use windows::core::w;
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
@@ -22,10 +22,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_ESCAPE, VK_RETURN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, SetForegroundWindow, SetWindowPos, ShowWindow, HWND_TOPMOST,
-    IDC_CROSS, SWP_SHOWWINDOW, SW_SHOW, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, LoadCursorW, SetCursor, SetForegroundWindow,
+    SetWindowPos, ShowWindow, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_SIZENESW,
+    IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, SWP_SHOWWINDOW, SW_SHOW, WM_DESTROY, WM_ERASEBKGND,
+    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
+    WM_RBUTTONUP, WM_SETCURSOR, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,12 +239,16 @@ pub fn close_overlay() {
     let state = OVERLAY.with(|slot| slot.borrow_mut().take());
     if let Some(st) = state {
         unsafe {
+            // The overlay class cursor is a crosshair. Restore the default arrow explicitly so
+            // it does not linger after the overlay window is destroyed.
+            set_cursor_resource(IDC_ARROW);
             // Our overlay is still foreground here, so Windows permits handing activation back
             // to the app the user was using before the capture started.
             if let Some(prev) = st.previous_foreground {
                 let _ = SetForegroundWindow(prev);
             }
             let _ = DestroyWindow(st.hwnd);
+            set_cursor_resource(IDC_ARROW);
         }
     }
 }
@@ -287,6 +292,53 @@ fn hit_test_handle(r: ScreenRect, x: i32, y: i32) -> Option<usize> {
         }
     }
     None
+}
+
+fn resize_cursor(handle: usize) -> PCWSTR {
+    match handle {
+        0 | 4 => IDC_SIZENWSE,
+        2 | 6 => IDC_SIZENESW,
+        1 | 5 => IDC_SIZENS,
+        3 | 7 => IDC_SIZEWE,
+        _ => IDC_ARROW,
+    }
+}
+
+fn overlay_cursor_resource(st: &OverlayState, x: i32, y: i32) -> PCWSTR {
+    match st.drag {
+        DragKind::Creating { .. } | DragKind::Annotating { .. } => return IDC_CROSS,
+        DragKind::Moving { .. } => return IDC_ARROW,
+        DragKind::Resizing { handle, .. } => return resize_cursor(handle),
+        DragKind::None => {}
+    }
+    if st
+        .btn_rects
+        .iter()
+        .any(|(_, r)| r.contains(x as f32, y as f32))
+    {
+        return IDC_HAND;
+    }
+    if let Some(sel) = st.selection {
+        if let Some(handle) = hit_test_handle(sel, x, y) {
+            return resize_cursor(handle);
+        }
+        if x >= sel.x && x < sel.right() && y >= sel.y && y < sel.bottom() {
+            return if st.draw_tool == DrawTool::None {
+                IDC_ARROW
+            } else {
+                IDC_CROSS
+            };
+        }
+    }
+    IDC_CROSS
+}
+
+fn set_cursor_resource(resource: PCWSTR) {
+    unsafe {
+        if let Ok(handle) = LoadCursorW(None, resource) {
+            let _ = SetCursor(Some(handle));
+        }
+    }
 }
 
 fn apply_resize(
@@ -735,7 +787,7 @@ fn paint_overlay(st: &mut OverlayState) {
     // Floating hint pill at top when no selection exists yet.
     if st.selection.is_none() {
         let mode_hint = match st.mode {
-            CaptureMode::Normal => "拖选区域或单击窗口，Esc 取消，C 复制色值",
+            CaptureMode::Normal => "拖选区域或单击窗口，Enter 复制，Esc 取消，C 复制色值",
             CaptureMode::Scroll => "拖选要滚动截取的区域，Esc 取消",
             CaptureMode::Ocr => "拖选要识别的文字区域，Esc 取消",
             CaptureMode::Translate => "拖选要翻译的区域，Esc 取消",
@@ -1120,7 +1172,29 @@ extern "system" fn overlay_wnd_proc(
                     }
                 }
             });
+            let cursor = OVERLAY.with(|slot| {
+                slot.borrow()
+                    .as_ref()
+                    .map(|st| overlay_cursor_resource(st, x, y))
+                    .unwrap_or(IDC_CROSS)
+            });
+            set_cursor_resource(cursor);
             LRESULT(0)
+        }
+        WM_SETCURSOR => {
+            if (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
+                let (sx, sy) = cursor_screen_pos();
+                let cursor = OVERLAY.with(|slot| {
+                    slot.borrow()
+                        .as_ref()
+                        .map(|st| overlay_cursor_resource(st, sx - st.vrect.x, sy - st.vrect.y))
+                        .unwrap_or(IDC_ARROW)
+                });
+                set_cursor_resource(cursor);
+                LRESULT(1)
+            } else {
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
         }
         WM_LBUTTONDOWN => {
             let (x, y) = lparam_xy(lparam);
@@ -1311,6 +1385,7 @@ extern "system" fn overlay_wnd_proc(
             if vk == VK_ESCAPE.0 {
                 dispatch_action(ToolbarAction::Cancel);
             } else if vk == VK_RETURN.0 {
+                crate::log_info!("overlay enter copy");
                 dispatch_action(ToolbarAction::Copy);
             } else if ctrl && vk == b'Z' as u16 {
                 dispatch_action(ToolbarAction::Undo);
