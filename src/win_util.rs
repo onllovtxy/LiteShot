@@ -2,13 +2,16 @@ use crate::config::{HOTKEY_ACTION_COUNT, HOTKEY_SLOT_COUNT};
 use crate::image_buf::ScreenRect;
 use std::mem::size_of;
 use windows::core::{w, BOOL, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmGetWindowAttribute, DwmSetWindowAttribute,
     DWMWA_CAPTION_COLOR, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_USE_IMMERSIVE_DARK_MODE,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
 };
-use windows::Win32::Graphics::Gdi::HBRUSH;
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromRect, ScreenToClient, HBRUSH, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows::Win32::System::Registry::{
@@ -19,22 +22,24 @@ use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, SendInput, UnregisterHotKey, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_MOUSE,
-    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, MOUSEEVENTF_WHEEL, MOUSEINPUT, VK_F1,
-    VK_F10, VK_F11, VK_F12, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_OEM_1,
-    VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6, VK_OEM_7, VK_OEM_COMMA, VK_OEM_MINUS,
-    VK_OEM_PERIOD, VK_OEM_PLUS, VK_SNAPSHOT, VK_SPACE,
+    IsWindowEnabled, RegisterHotKey, SendInput, UnregisterHotKey, HOT_KEY_MODIFIERS, INPUT,
+    INPUT_0, INPUT_MOUSE, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
+    MOUSEEVENTF_WHEEL, MOUSEINPUT, VK_F1, VK_F10, VK_F11, VK_F12, VK_F2, VK_F3, VK_F4, VK_F5,
+    VK_F6, VK_F7, VK_F8, VK_F9, VK_OEM_1, VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5, VK_OEM_6,
+    VK_OEM_7, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_SNAPSHOT, VK_SPACE,
 };
 use windows::Win32::UI::Shell::{
     ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
     NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetAncestor, GetCursorPos, GetForegroundWindow, GetWindowLongW, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, IsWindowVisible, LoadCursorW, RegisterClassExW,
-    SetCursorPos, SetForegroundWindow, SetWindowDisplayAffinity, WindowFromPoint, CS_HREDRAW,
-    CS_VREDRAW, GA_ROOT, GWL_EXSTYLE, HICON, IDC_ARROW, SW_SHOWNORMAL, WDA_EXCLUDEFROMCAPTURE,
-    WNDCLASSEXW, WNDPROC, WS_EX_TOOLWINDOW,
+    ChildWindowFromPointEx, EnumWindows, GetAncestor, GetCursorPos, GetForegroundWindow,
+    GetTopWindow, GetWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, LoadCursorW, PostMessageW, RegisterClassExW, SetCursorPos,
+    SetForegroundWindow, SetWindowDisplayAffinity, CS_HREDRAW, CS_VREDRAW, CWP_SKIPDISABLED,
+    CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, GA_ROOT, GWL_EXSTYLE, GW_HWNDNEXT, HICON, IDC_ARROW,
+    SW_SHOWNORMAL, WDA_EXCLUDEFROMCAPTURE, WM_MOUSEWHEEL, WNDCLASSEXW, WNDPROC, WS_EX_LAYERED,
+    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
 const HOTKEY_ID_BASE: i32 = 1001;
@@ -197,10 +202,42 @@ pub fn set_autostart_enabled(enabled: bool) -> Result<(), String> {
     }
 }
 
-pub fn exclude_from_capture(hwnd: HWND) {
+pub fn exclude_from_capture(hwnd: HWND) -> bool {
     unsafe {
-        let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        if let Err(err) = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) {
+            crate::log_warn!("SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) failed: {err}");
+            false
+        } else {
+            true
+        }
     }
+}
+
+/// Returns the work area (excluding taskbar) of the monitor nearest to `rect`.
+pub fn monitor_work_area_for_rect(rect: ScreenRect) -> ScreenRect {
+    unsafe {
+        let r = RECT {
+            left: rect.x,
+            top: rect.y,
+            right: rect.right(),
+            bottom: rect.bottom(),
+        };
+        let hmon = MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            let w = mi.rcWork;
+            return ScreenRect {
+                x: w.left,
+                y: w.top,
+                w: (w.right - w.left).max(1),
+                h: (w.bottom - w.top).max(1),
+            };
+        }
+    }
+    crate::image_buf::virtual_screen_rect()
 }
 
 pub fn cursor_screen_pos() -> (i32, i32) {
@@ -225,40 +262,117 @@ pub fn external_foreground_window() -> Option<HWND> {
     }
 }
 
+/// Finds the topmost visible, enabled, non-cloaked external window under `(screen_x, screen_y)`,
+/// skipping our own process's windows and click-through layered overlays.
+pub fn find_external_window_at(screen_x: i32, screen_y: i32) -> Option<HWND> {
+    unsafe {
+        let my_pid = GetCurrentProcessId();
+        let pass_through = WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0;
+        let mut current = GetTopWindow(None).ok();
+        while let Some(hwnd) = current {
+            if hwnd.0.is_null() {
+                break;
+            }
+            let next = GetWindow(hwnd, GW_HWNDNEXT).ok();
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid != 0
+                && pid != my_pid
+                && IsWindowVisible(hwnd).as_bool()
+                && IsWindowEnabled(hwnd).as_bool()
+                && !IsIconic(hwnd).as_bool()
+            {
+                let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+                if (ex & pass_through) != pass_through {
+                    let mut bounds = RECT::default();
+                    if GetWindowRect(hwnd, &mut bounds).is_ok()
+                        && screen_x >= bounds.left
+                        && screen_x < bounds.right
+                        && screen_y >= bounds.top
+                        && screen_y < bounds.bottom
+                    {
+                        let mut cloaked = 0u32;
+                        let is_cloaked = DwmGetWindowAttribute(
+                            hwnd,
+                            windows::Win32::Graphics::Dwm::DWMWA_CLOAKED,
+                            &mut cloaked as *mut _ as *mut _,
+                            size_of::<u32>() as u32,
+                        )
+                        .is_ok()
+                            && cloaked != 0;
+                        if !is_cloaked {
+                            let root = GetAncestor(hwnd, GA_ROOT);
+                            return Some(if root.0.is_null() { hwnd } else { root });
+                        }
+                    }
+                }
+            }
+            current = next;
+        }
+        None
+    }
+}
+
 /// Activates the top-level window under a screen point (skipping our own windows).
 /// Long-screenshot scrolling needs this target to own keyboard/mouse focus so that
 /// physical wheel gestures and injected wheel messages reach the selected app.
 pub fn focus_window_at(screen_x: i32, screen_y: i32) -> bool {
+    let Some(target) = find_external_window_at(screen_x, screen_y) else {
+        return false;
+    };
+    unsafe { SetForegroundWindow(target).as_bool() }
+}
+
+/// Dispatches a vertical `WM_MOUSEWHEEL` directly to the deepest child window underneath
+/// `(screen_x, screen_y)` without moving the user's cursor. `delta` follows Win32 convention
+/// (negative = scroll down, e.g. `-120` for one notch).
+pub fn post_wheel_scroll(screen_x: i32, screen_y: i32, delta: i32) -> bool {
+    let Some(top) = find_external_window_at(screen_x, screen_y) else {
+        return false;
+    };
     unsafe {
-        let child = WindowFromPoint(POINT {
+        let screen_pt = POINT {
             x: screen_x,
             y: screen_y,
-        });
-        if child.0.is_null() {
-            return false;
+        };
+        let mut target = top;
+        for _ in 0..32 {
+            let mut client_pt = screen_pt;
+            if !ScreenToClient(target, &mut client_pt).as_bool() {
+                break;
+            }
+            let child = ChildWindowFromPointEx(
+                target,
+                client_pt,
+                CWP_SKIPINVISIBLE | CWP_SKIPDISABLED | CWP_SKIPTRANSPARENT,
+            );
+            if child.0.is_null() || child == target {
+                break;
+            }
+            target = child;
         }
-        let root = GetAncestor(child, GA_ROOT);
-        let target = if root.0.is_null() { child } else { root };
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(target, Some(&mut pid));
-        if pid == 0 || pid == GetCurrentProcessId() {
-            return false;
-        }
-        SetForegroundWindow(target).as_bool()
+        let wparam = WPARAM(((delta.clamp(i16::MIN as i32, i16::MAX as i32) as i16 as u16) as usize) << 16);
+        let lparam = LPARAM(
+            (((screen_y as i16 as u16 as u32) << 16) | (screen_x as i16 as u16 as u32)) as isize,
+        );
+        PostMessageW(Some(target), WM_MOUSEWHEEL, wparam, lparam).is_ok()
     }
 }
 
-pub fn send_wheel_scroll(screen_x: i32, screen_y: i32, notches: i32) {
+/// Hardware-level wheel fallback via `SendInput`. Only moves the cursor when `move_cursor`
+/// is true so callers can avoid hijacking the pointer when hovering control UI or steering.
+pub fn send_wheel_input(screen_x: i32, screen_y: i32, delta: i32, move_cursor: bool) -> bool {
     unsafe {
-        let _ = SetCursorPos(screen_x, screen_y);
-        let delta = (-120 * notches.max(1)) as u32;
+        if move_cursor {
+            let _ = SetCursorPos(screen_x, screen_y);
+        }
         let input = INPUT {
             r#type: INPUT_MOUSE,
             Anonymous: INPUT_0 {
                 mi: MOUSEINPUT {
                     dx: 0,
                     dy: 0,
-                    mouseData: delta,
+                    mouseData: delta as u32,
                     dwFlags: MOUSEEVENTF_WHEEL,
                     time: 0,
                     dwExtraInfo: 0,
@@ -267,7 +381,10 @@ pub fn send_wheel_scroll(screen_x: i32, screen_y: i32, notches: i32) {
         };
         let sent = SendInput(&[input], size_of::<INPUT>() as i32);
         if sent == 0 {
-            crate::log_warn!("SendInput wheel failed at ({screen_x},{screen_y}) notches={notches}");
+            crate::log_warn!("SendInput wheel failed at ({screen_x},{screen_y}) delta={delta}");
+            false
+        } else {
+            true
         }
     }
 }

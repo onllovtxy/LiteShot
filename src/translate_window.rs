@@ -1,4 +1,5 @@
 use crate::config::{AppConfig, TranslateEngine};
+use crate::cursor::{set_system_cursor, track_mouse_leave, CursorKind, WM_MOUSELEAVE_MSG};
 use crate::d2d::{
     draw_button, draw_line, draw_text, fill_circle, fill_rect, fill_round_rect, stroke_round_rect,
     Align, BtnKind, D2dCtx, FRect, FontWeight,
@@ -9,8 +10,8 @@ use crate::image_buf::copy_text_to_clipboard;
 use crate::theme::Palette;
 use crate::translate::{lang_label, translate_text, SOURCE_LANGS, TARGET_LANGS};
 use crate::win_util::{
-    dpi_scale_for_window, enable_dark_titlebar, enable_rounded_corners, read_window_text,
-    register_window_class_default, set_window_text, wide_null,
+    cursor_screen_pos, dpi_scale_for_window, enable_dark_titlebar, enable_rounded_corners,
+    read_window_text, register_window_class_default, set_window_text, wide_null,
 };
 use crate::{log_info, log_warn};
 use std::cell::RefCell;
@@ -19,18 +20,18 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, ClientToScreen, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint,
-    InvalidateRect, SetBkColor, SetTextColor, HBRUSH, HDC, HFONT, PAINTSTRUCT,
+    InvalidateRect, ScreenToClient, SetBkColor, SetTextColor, HBRUSH, HDC, HFONT, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     GetClientRect, KillTimer, PostMessageW, SendMessageW, SetForegroundWindow, SetTimer,
     SetWindowPos, ShowWindow, TrackPopupMenu, CW_USEDEFAULT, EN_CHANGE, ES_AUTOVSCROLL,
-    ES_MULTILINE, ES_WANTRETURN, HMENU, ICON_BIG, ICON_SMALL, MF_STRING, MINMAXINFO, SWP_NOZORDER,
-    SW_SHOW, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
-    WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT,
-    WM_SETFONT, WM_SIZE, WM_TIMER, WS_CHILD, WS_EX_WINDOWEDGE, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
-    WS_VSCROLL,
+    ES_MULTILINE, ES_WANTRETURN, HMENU, HTCLIENT, ICON_BIG, ICON_SMALL, MF_STRING, MINMAXINFO,
+    SWP_NOZORDER, SW_SHOW, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, WM_CLOSE, WM_COMMAND,
+    WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_LBUTTONDOWN, WM_MOUSEMOVE,
+    WM_PAINT, WM_SETCURSOR, WM_SETFONT, WM_SIZE, WM_TIMER, WS_CHILD, WS_EX_WINDOWEDGE,
+    WS_OVERLAPPEDWINDOW, WS_VISIBLE, WS_VSCROLL,
 };
 
 const ID_SRC_EDIT: usize = 301;
@@ -1023,20 +1024,68 @@ extern "system" fn tr_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
         }
+        WM_SETCURSOR => {
+            if wparam.0 != hwnd.0 as usize || (lparam.0 & 0xFFFF) as u32 != HTCLIENT {
+                return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            }
+            let (sx, sy) = cursor_screen_pos();
+            let mut pt = POINT { x: sx, y: sy };
+            unsafe {
+                let _ = ScreenToClient(hwnd, &mut pt);
+            }
+            let on_btn = TR_WIN.with(|slot| {
+                slot.borrow()
+                    .as_ref()
+                    .map(|s| {
+                        s.btn_rects
+                            .iter()
+                            .any(|(_, r)| r.contains(pt.x as f32, pt.y as f32))
+                    })
+                    .unwrap_or(false)
+            });
+            set_system_cursor(if on_btn {
+                CursorKind::Hand
+            } else {
+                CursorKind::Arrow
+            });
+            LRESULT(1)
+        }
         WM_MOUSEMOVE => {
+            track_mouse_leave(hwnd);
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            let on_btn = TR_WIN.with(|slot| {
+                let mut guard = slot.borrow_mut();
+                let Some(s) = guard.as_mut() else {
+                    return false;
+                };
+                let mut hit = None;
+                for (b, r) in &s.btn_rects {
+                    if r.contains(x, y) {
+                        hit = Some(*b);
+                        break;
+                    }
+                }
+                if hit != s.hovered_btn {
+                    s.hovered_btn = hit;
+                    unsafe {
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                }
+                hit.is_some()
+            });
+            set_system_cursor(if on_btn {
+                CursorKind::Hand
+            } else {
+                CursorKind::Arrow
+            });
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE_MSG => {
             TR_WIN.with(|slot| {
                 if let Some(s) = slot.borrow_mut().as_mut() {
-                    let mut hit = None;
-                    for (b, r) in &s.btn_rects {
-                        if r.contains(x, y) {
-                            hit = Some(*b);
-                            break;
-                        }
-                    }
-                    if hit != s.hovered_btn {
-                        s.hovered_btn = hit;
+                    if s.hovered_btn.is_some() {
+                        s.hovered_btn = None;
                         unsafe {
                             let _ = InvalidateRect(Some(hwnd), None, false);
                         }

@@ -5,13 +5,14 @@ use windows::core::Interface;
 use windows::core::{w, Result};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_IGNORE, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
+    D2D1_ALPHA_MODE_IGNORE, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT, D2D_RECT_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1RenderTarget,
     ID2D1SolidColorBrush, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
     D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_BITMAP_PROPERTIES, D2D1_ELLIPSE,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES,
+    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAMMA_2_2,
+    D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
     D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
@@ -124,6 +125,26 @@ impl D2dCtx {
         align: Align,
         wrap: bool,
     ) -> Result<IDWriteTextFormat> {
+        self.text_format_with_family(w!("Microsoft YaHei UI"), size, weight, align, wrap)
+    }
+
+    pub fn mono_text_format(
+        &self,
+        size: f32,
+        weight: FontWeight,
+        align: Align,
+    ) -> Result<IDWriteTextFormat> {
+        self.text_format_with_family(w!("Consolas"), size, weight, align, false)
+    }
+
+    fn text_format_with_family(
+        &self,
+        family: windows::core::PCWSTR,
+        size: f32,
+        weight: FontWeight,
+        align: Align,
+        wrap: bool,
+    ) -> Result<IDWriteTextFormat> {
         let dw_weight = match weight {
             FontWeight::Normal => DWRITE_FONT_WEIGHT_NORMAL,
             FontWeight::Medium => DWRITE_FONT_WEIGHT_MEDIUM,
@@ -132,7 +153,7 @@ impl D2dCtx {
         };
         let fmt: IDWriteTextFormat = unsafe {
             self.dwrite.CreateTextFormat(
-                w!("Microsoft YaHei UI"),
+                family,
                 None,
                 dw_weight,
                 DWRITE_FONT_STYLE_NORMAL,
@@ -173,16 +194,27 @@ impl D2dCtx {
         let Ok(fmt) = self.text_format(size, weight, Align::Left, false) else {
             return text.chars().count() as f32 * size * 0.8;
         };
+        self.measure_with_format(text, &fmt, size)
+    }
+
+    pub fn measure_mono_text_width(&self, text: &str, size: f32, weight: FontWeight) -> f32 {
+        let Ok(fmt) = self.mono_text_format(size, weight, Align::Left) else {
+            return text.chars().count() as f32 * size * 0.62;
+        };
+        self.measure_with_format(text, &fmt, size)
+    }
+
+    fn measure_with_format(&self, text: &str, fmt: &IDWriteTextFormat, size: f32) -> f32 {
         let utf16: Vec<u16> = text.encode_utf16().collect();
         let layout: Result<IDWriteTextLayout> =
-            unsafe { self.dwrite.CreateTextLayout(&utf16, &fmt, 4000.0, 200.0) };
+            unsafe { self.dwrite.CreateTextLayout(&utf16, fmt, 4000.0, 200.0) };
         if let Ok(layout) = layout {
             let mut m = DWRITE_TEXT_METRICS::default();
             if unsafe { layout.GetMetrics(&mut m) }.is_ok() {
                 return m.widthIncludingTrailingWhitespace;
             }
         }
-        text.chars().count() as f32 * size * 0.8
+        text.chars().count() as f32 * size * 0.72
     }
 
     pub fn create_bitmap(&self, img: &ImageBuf) -> Result<ID2D1Bitmap> {
@@ -332,6 +364,94 @@ pub fn fill_round_rect(rt: &ID2D1RenderTarget, r: FRect, radius: f32, color: Rgb
     }
 }
 
+pub fn fill_round_rect_gradient(
+    rt: &ID2D1RenderTarget,
+    r: FRect,
+    radius: f32,
+    c0: Rgba,
+    c1: Rgba,
+    diagonal: bool,
+) {
+    let stops = [
+        D2D1_GRADIENT_STOP {
+            position: 0.0,
+            color: c0.to_d2d(),
+        },
+        D2D1_GRADIENT_STOP {
+            position: 1.0,
+            color: c1.to_d2d(),
+        },
+    ];
+    let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+        startPoint: Vector2 { X: r.x, Y: r.y },
+        endPoint: if diagonal {
+            Vector2 {
+                X: r.x + r.w,
+                Y: r.y + r.h,
+            }
+        } else {
+            Vector2 {
+                X: r.x,
+                Y: r.y + r.h,
+            }
+        },
+    };
+    unsafe {
+        if let Ok(col) = rt.CreateGradientStopCollection(
+            &stops,
+            D2D1_GAMMA_2_2,
+            D2D1_EXTEND_MODE_CLAMP,
+        ) {
+            if let Ok(gb) = rt.CreateLinearGradientBrush(&props, None, &col) {
+                let rr = D2D1_ROUNDED_RECT {
+                    rect: r.to_d2d(),
+                    radiusX: radius,
+                    radiusY: radius,
+                };
+                rt.FillRoundedRectangle(&rr, &gb);
+            }
+        }
+    }
+}
+
+pub fn fill_rect_gradient_vertical(
+    rt: &ID2D1RenderTarget,
+    r: FRect,
+    c_top: Rgba,
+    c_bot: Rgba,
+) {
+    fill_round_rect_gradient(rt, r, 0.0, c_top, c_bot, false);
+}
+
+pub fn draw_soft_card(
+    rt: &ID2D1RenderTarget,
+    r: FRect,
+    radius: f32,
+    fill: Rgba,
+    border: Rgba,
+    shadow: Rgba,
+    is_dark: bool,
+) {
+    // Subtle physical elevation shadow (cleaner and tighter than heavy popover shadows).
+    let passes: &[(f32, f32, f32)] = if is_dark {
+        &[(4.0, 2.5, 0.28), (1.5, 1.0, 0.35)]
+    } else {
+        &[(5.0, 2.5, 0.20), (2.0, 1.0, 0.30)]
+    };
+    for &(spread, dy, alpha_scale) in passes {
+        let sr = FRect::new(
+            r.x - spread * 0.4,
+            r.y + dy - spread * 0.2,
+            r.w + spread * 0.8,
+            r.h + spread * 0.8,
+        );
+        let c = shadow.with_alpha((shadow.a as f32 * alpha_scale) as u8);
+        fill_round_rect(rt, sr, radius + spread * 0.25, c);
+    }
+    fill_round_rect(rt, r, radius, fill);
+    stroke_round_rect(rt, r, radius, border, 1.0);
+}
+
 pub fn stroke_round_rect(rt: &ID2D1RenderTarget, r: FRect, radius: f32, color: Rgba, width: f32) {
     if let Ok(b) = brush(rt, color) {
         let rr = D2D1_ROUNDED_RECT {
@@ -430,6 +550,39 @@ pub fn draw_shadow_card(
     stroke_round_rect(rt, r, radius, border, 1.0);
 }
 
+pub fn draw_mono_text(
+    ctx: &D2dCtx,
+    rt: &ID2D1RenderTarget,
+    text: &str,
+    r: FRect,
+    size: f32,
+    weight: FontWeight,
+    color: Rgba,
+    align: Align,
+) {
+    if text.is_empty() {
+        return;
+    }
+    let Ok(fmt) = ctx.mono_text_format(size, weight, align) else {
+        draw_text(ctx, rt, text, r, size, weight, color, align, false);
+        return;
+    };
+    let Ok(b) = brush(rt, color) else {
+        return;
+    };
+    let utf16: Vec<u16> = text.encode_utf16().collect();
+    unsafe {
+        rt.DrawText(
+            &utf16,
+            &fmt,
+            &r.to_d2d(),
+            &b,
+            windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP,
+            windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
+        );
+    }
+}
+
 pub fn draw_text(
     ctx: &D2dCtx,
     rt: &ID2D1RenderTarget,
@@ -493,6 +646,7 @@ pub enum BtnKind {
     Primary,
     Ghost,
     Danger,
+    Success,
     ActiveSoft,
 }
 
@@ -507,7 +661,33 @@ pub fn draw_button(
     hovered: bool,
     scale: f32,
 ) {
-    let radius = p.radius_sm * scale;
+    draw_button_with_radius(
+        ctx,
+        rt,
+        p,
+        r,
+        label,
+        icon,
+        kind,
+        hovered,
+        scale,
+        p.radius_sm * scale,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_button_with_radius(
+    ctx: &D2dCtx,
+    rt: &ID2D1RenderTarget,
+    p: &Palette,
+    r: FRect,
+    label: &str,
+    icon: Option<VecIcon>,
+    kind: BtnKind,
+    hovered: bool,
+    scale: f32,
+    radius: f32,
+) {
     let (bg, border, fg) = match kind {
         BtnKind::Primary => (
             if hovered { p.primary_hover } else { p.primary },
@@ -540,6 +720,19 @@ pub fn draw_button(
                 Rgba::rgba(0, 0, 0, 0)
             },
             p.error,
+        ),
+        BtnKind::Success => (
+            if hovered {
+                p.success_bg
+            } else {
+                Rgba::rgba(0, 0, 0, 0)
+            },
+            if hovered {
+                p.success.with_alpha(96)
+            } else {
+                Rgba::rgba(0, 0, 0, 0)
+            },
+            p.success,
         ),
         BtnKind::ActiveSoft => (p.primary_bg, p.primary_border, p.primary),
     };

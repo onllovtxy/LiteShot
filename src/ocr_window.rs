@@ -1,4 +1,5 @@
 use crate::config::AppConfig;
+use crate::cursor::{set_system_cursor, track_mouse_leave, CursorKind, WM_MOUSELEAVE_MSG};
 use crate::d2d::{
     draw_bitmap, draw_button, draw_line, draw_text, fill_circle, fill_rect, fill_round_rect,
     stroke_rect, stroke_round_rect, Align, BtnKind, D2dCtx, FRect, FontWeight,
@@ -9,28 +10,28 @@ use crate::image_buf::{copy_text_to_clipboard, ImageBuf};
 use crate::ocr::{available_languages, recognize_image, OcrLangInfo, OcrLineItem};
 use crate::theme::Palette;
 use crate::win_util::{
-    dpi_scale_for_window, enable_dark_titlebar, enable_rounded_corners,
+    cursor_screen_pos, dpi_scale_for_window, enable_dark_titlebar, enable_rounded_corners,
     register_window_class_default, set_window_text,
 };
 use crate::{log_info, log_warn};
 use std::cell::RefCell;
 use std::thread;
 use windows::core::w;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, InvalidateRect, SetBkColor,
-    SetTextColor, HBRUSH, HDC, PAINTSTRUCT,
+    BeginPaint, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint, InvalidateRect,
+    ScreenToClient, SetBkColor, SetTextColor, HBRUSH, HDC, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     GetClientRect, PostMessageW, SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
-    TrackPopupMenu, CW_USEDEFAULT, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, ICON_BIG,
+    TrackPopupMenu, CW_USEDEFAULT, ES_AUTOVSCROLL, ES_MULTILINE, ES_WANTRETURN, HTCLIENT, ICON_BIG,
     ICON_SMALL, MF_STRING, MINMAXINFO, SW_SHOW, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN,
     WM_CLOSE, WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_LBUTTONDOWN,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETFONT, WM_SIZE, WS_CHILD, WS_EX_WINDOWEDGE,
-    WS_OVERLAPPEDWINDOW, WS_VISIBLE, WS_VSCROLL,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR, WM_SETFONT, WM_SIZE, WS_CHILD,
+    WS_EX_WINDOWEDGE, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WS_VSCROLL,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -783,36 +784,96 @@ extern "system" fn ocr_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LP
             }
             LRESULT(0)
         }
+        WM_SETCURSOR => {
+            if wparam.0 != hwnd.0 as usize || (lparam.0 & 0xFFFF) as u32 != HTCLIENT {
+                return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            }
+            let (sx, sy) = cursor_screen_pos();
+            let mut pt = POINT { x: sx, y: sy };
+            unsafe {
+                let _ = ScreenToClient(hwnd, &mut pt);
+            }
+            let on_hit = OCR_WIN.with(|slot| {
+                let g = slot.borrow();
+                let Some(s) = g.as_ref() else {
+                    return false;
+                };
+                let fx = pt.x as f32;
+                let fy = pt.y as f32;
+                let on_btn = s.btn_rects.iter().any(|(_, r)| r.contains(fx, fy));
+                let on_line = s.img_panel_rect.contains(fx, fy)
+                    && s.img_scale > 0.0
+                    && s.lines.iter().any(|line| {
+                        FRect::new(
+                            s.img_draw_rect.x + line.rect.x * s.img_scale,
+                            s.img_draw_rect.y + line.rect.y * s.img_scale,
+                            line.rect.w * s.img_scale,
+                            line.rect.h * s.img_scale,
+                        )
+                        .contains(fx, fy)
+                    });
+                on_btn || on_line
+            });
+            set_system_cursor(if on_hit {
+                CursorKind::Hand
+            } else {
+                CursorKind::Arrow
+            });
+            LRESULT(1)
+        }
         WM_MOUSEMOVE => {
+            track_mouse_leave(hwnd);
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
-            OCR_WIN.with(|slot| {
-                if let Some(s) = slot.borrow_mut().as_mut() {
-                    let mut hbtn = None;
-                    for (b, r) in &s.btn_rects {
-                        if r.contains(x, y) {
-                            hbtn = Some(*b);
+            let on_hit = OCR_WIN.with(|slot| {
+                let mut guard = slot.borrow_mut();
+                let Some(s) = guard.as_mut() else {
+                    return false;
+                };
+                let mut hbtn = None;
+                for (b, r) in &s.btn_rects {
+                    if r.contains(x, y) {
+                        hbtn = Some(*b);
+                        break;
+                    }
+                }
+                let mut hline = None;
+                if s.img_panel_rect.contains(x, y) && s.img_scale > 0.0 {
+                    for (idx, line) in s.lines.iter().enumerate() {
+                        let lr = FRect::new(
+                            s.img_draw_rect.x + line.rect.x * s.img_scale,
+                            s.img_draw_rect.y + line.rect.y * s.img_scale,
+                            line.rect.w * s.img_scale,
+                            line.rect.h * s.img_scale,
+                        );
+                        if lr.contains(x, y) {
+                            hline = Some(idx);
                             break;
                         }
                     }
-                    let mut hline = None;
-                    if s.img_panel_rect.contains(x, y) && s.img_scale > 0.0 {
-                        for (idx, line) in s.lines.iter().enumerate() {
-                            let lr = FRect::new(
-                                s.img_draw_rect.x + line.rect.x * s.img_scale,
-                                s.img_draw_rect.y + line.rect.y * s.img_scale,
-                                line.rect.w * s.img_scale,
-                                line.rect.h * s.img_scale,
-                            );
-                            if lr.contains(x, y) {
-                                hline = Some(idx);
-                                break;
-                            }
-                        }
+                }
+                if hbtn != s.hovered_btn || hline != s.hovered_line {
+                    s.hovered_btn = hbtn;
+                    s.hovered_line = hline;
+                    unsafe {
+                        let _ = InvalidateRect(Some(hwnd), None, false);
                     }
-                    if hbtn != s.hovered_btn || hline != s.hovered_line {
-                        s.hovered_btn = hbtn;
-                        s.hovered_line = hline;
+                }
+                hbtn.is_some() || hline.is_some()
+            });
+            set_system_cursor(if on_hit {
+                CursorKind::Hand
+            } else {
+                CursorKind::Arrow
+            });
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE_MSG => {
+            OCR_WIN.with(|slot| {
+                if let Some(s) = slot.borrow_mut().as_mut() {
+                    if s.hovered_btn.is_some() || s.hovered_line.is_some() {
+                        s.hovered_btn = None;
+                        s.hovered_line = None;
                         unsafe {
                             let _ = InvalidateRect(Some(hwnd), None, false);
                         }

@@ -128,6 +128,7 @@ impl ImageBuf {
     }
 
     /// Downscales by nearest/box sampling to target width, preserving aspect ratio.
+    #[allow(dead_code)]
     pub fn scale_to_width(&self, target_w: u32) -> Self {
         if self.width == 0 || self.height == 0 || target_w == 0 {
             return Self {
@@ -142,6 +143,7 @@ impl ImageBuf {
         self.resize_bilinear(target_w, target_h)
     }
 
+    #[allow(dead_code)]
     pub fn resize_bilinear(&self, dst_w: u32, dst_h: u32) -> Self {
         if self.width == 0 || self.height == 0 || dst_w == 0 || dst_h == 0 {
             return Self {

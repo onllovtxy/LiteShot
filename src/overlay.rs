@@ -1,8 +1,9 @@
 use crate::config::AppConfig;
+use crate::cursor::{set_system_cursor, CursorKind};
 use crate::d2d::{
-    draw_bitmap, draw_button, draw_line, draw_shadow_card, draw_text, fill_circle, fill_rect,
-    fill_round_rect, stroke_ellipse, stroke_rect, stroke_round_rect, Align, BtnKind, D2dCtx, FRect,
-    FontWeight,
+    draw_bitmap, draw_button_with_radius, draw_line, draw_mono_text, draw_shadow_card, draw_text,
+    fill_circle, fill_rect, fill_round_rect, stroke_ellipse, stroke_rect, stroke_round_rect, Align,
+    BtnKind, D2dCtx, FRect, FontWeight,
 };
 use crate::events::{post_event, AppEvent, CaptureMode};
 use crate::icon::VecIcon;
@@ -10,21 +11,21 @@ use crate::image_buf::{capture_virtual_screen, copy_text_to_clipboard, ImageBuf,
 use crate::theme::{Palette, Rgba};
 use crate::win_util::{
     collect_window_rects, cursor_screen_pos, dpi_scale_for_window, external_foreground_window,
-    register_window_class,
+    focus_window_at, register_window_class,
 };
 use std::cell::RefCell;
-use windows::core::{w, PCWSTR};
+use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, InvalidateRect, PAINTSTRUCT};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_CONTROL, VK_ESCAPE, VK_RETURN, VK_SHIFT,
+    GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_BACK, VK_CONTROL, VK_DELETE, VK_ESCAPE,
+    VK_RETURN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, LoadCursorW, SetCursor, SetForegroundWindow,
-    SetWindowPos, ShowWindow, HTCLIENT, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_SIZENESW,
-    IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, SWP_SHOWWINDOW, SW_SHOW, WM_DESTROY, WM_ERASEBKGND,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, SetForegroundWindow, SetWindowPos, ShowWindow,
+    HTCLIENT, HWND_TOPMOST, IDC_CROSS, SWP_SHOWWINDOW, SW_SHOW, WM_DESTROY, WM_ERASEBKGND,
     WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
     WM_RBUTTONUP, WM_SETCURSOR, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
@@ -33,6 +34,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 enum ToolbarAction {
     DrawRect,
     DrawEllipse,
+    DrawMosaic,
     Undo,
     Scroll,
     Ocr,
@@ -49,6 +51,7 @@ enum DrawTool {
     None,
     Rect,
     Ellipse,
+    Mosaic,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -56,7 +59,7 @@ struct Annotation {
     kind: DrawTool,
     rect: ScreenRect, // overlay-local coords
     color: Rgba,
-    width: f32,
+    width: f32, // stroke width for Rect/Ellipse, tile block size in px for Mosaic
 }
 
 const ANNOT_COLORS: [Rgba; 5] = [
@@ -68,6 +71,16 @@ const ANNOT_COLORS: [Rgba; 5] = [
 ];
 
 const ANNOT_WIDTHS: [f32; 3] = [2.5, 4.0, 6.0];
+const MOSAIC_BLOCKS: [f32; 3] = [10.0, 16.0, 24.0];
+
+fn active_annot_width(tool: DrawTool, width_idx: usize) -> f32 {
+    let idx = width_idx.min(2);
+    if tool == DrawTool::Mosaic {
+        MOSAIC_BLOCKS[idx]
+    } else {
+        ANNOT_WIDTHS[idx]
+    }
+}
 
 fn translate_annotations(annotations: &mut [Annotation], dx: i32, dy: i32) {
     if dx == 0 && dy == 0 {
@@ -79,9 +92,14 @@ fn translate_annotations(annotations: &mut [Annotation], dx: i32, dy: i32) {
     }
 }
 
-fn reset_annotation_state(draw_tool: &mut DrawTool, annotations: &mut Vec<Annotation>) {
+fn reset_annotation_state(
+    draw_tool: &mut DrawTool,
+    annotations: &mut Vec<Annotation>,
+    selected_annot: &mut Option<usize>,
+) {
     *draw_tool = DrawTool::None;
     annotations.clear();
+    *selected_annot = None;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +127,19 @@ enum DragKind {
         cur_x: i32,
         cur_y: i32,
     },
+    MovingAnnotation {
+        idx: usize,
+        start_x: i32,
+        start_y: i32,
+        orig: ScreenRect,
+    },
+    ResizingAnnotation {
+        idx: usize,
+        corner: usize,
+        start_x: i32,
+        start_y: i32,
+        orig: ScreenRect,
+    },
 }
 
 struct OverlayState {
@@ -130,10 +161,12 @@ struct OverlayState {
     color_idx: usize,
     width_idx: usize,
     annotations: Vec<Annotation>,
+    selected_annot: Option<usize>,
     cursor_x: i32,
     cursor_y: i32,
     hovered_btn: Option<ToolbarAction>,
     toolbar_rect: FRect,
+    sub_bar_rect: Option<FRect>,
     btn_rects: Vec<(ToolbarAction, FRect)>,
     copied_hex_tip: Option<(String, std::time::Instant)>,
 }
@@ -208,10 +241,12 @@ pub fn start_overlay(cfg: AppConfig, mode: CaptureMode) -> Result<(), String> {
             color_idx: 0,
             width_idx: 0,
             annotations: Vec::new(),
+            selected_annot: None,
             cursor_x: lx,
             cursor_y: ly,
             hovered_btn: None,
             toolbar_rect: FRect::new(0.0, 0.0, 0.0, 0.0),
+            sub_bar_rect: None,
             btn_rects: Vec::new(),
             copied_hex_tip: None,
         });
@@ -230,25 +265,35 @@ pub fn start_overlay(cfg: AppConfig, mode: CaptureMode) -> Result<(), String> {
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
         let _ = SetFocus(Some(hwnd));
+        set_system_cursor(CursorKind::Crosshair);
         let _ = InvalidateRect(Some(hwnd), None, false);
     }
     Ok(())
 }
 
 pub fn close_overlay() {
+    close_overlay_focusing(None);
+}
+
+fn close_overlay_focusing(target_point: Option<(i32, i32)>) {
     let state = OVERLAY.with(|slot| slot.borrow_mut().take());
     if let Some(st) = state {
         unsafe {
-            // The overlay class cursor is a crosshair. Restore the default arrow explicitly so
-            // it does not linger after the overlay window is destroyed.
-            set_cursor_resource(IDC_ARROW);
+            // Restore the OS default arrow explicitly before and after destroying the overlay
+            // so the crosshair cursor never lingers over other applications.
+            set_system_cursor(CursorKind::Arrow);
             // Our overlay is still foreground here, so Windows permits handing activation back
-            // to the app the user was using before the capture started.
-            if let Some(prev) = st.previous_foreground {
-                let _ = SetForegroundWindow(prev);
+            // directly to the target window under the scroll region (or the previous app).
+            let focused_target = target_point
+                .map(|(x, y)| focus_window_at(x, y))
+                .unwrap_or(false);
+            if !focused_target {
+                if let Some(prev) = st.previous_foreground {
+                    let _ = SetForegroundWindow(prev);
+                }
             }
             let _ = DestroyWindow(st.hwnd);
-            set_cursor_resource(IDC_ARROW);
+            set_system_cursor(CursorKind::Arrow);
         }
     }
 }
@@ -284,60 +329,279 @@ fn handle_points(r: ScreenRect) -> [(i32, i32); 8] {
     ]
 }
 
-fn hit_test_handle(r: ScreenRect, x: i32, y: i32) -> Option<usize> {
+/// Hit-tests the 8 resize handles (corners first, then midpoints) plus all 4 full selection
+/// borders so resizing triggers smoothly anywhere along the outline.
+fn hit_test_resize(r: ScreenRect, x: i32, y: i32, scale: f32) -> Option<usize> {
     let pts = handle_points(r);
-    for (i, (hx, hy)) in pts.iter().enumerate() {
-        if (x - hx).abs() <= 7 && (y - hy).abs() <= 7 {
+    let handle_tol = (7.0 * scale).round().max(7.0) as i32;
+    // Prioritize corner handles over edge midpoints on compact selections.
+    for i in [0, 2, 4, 6, 1, 3, 5, 7] {
+        let (hx, hy) = pts[i];
+        if (x - hx).abs() <= handle_tol && (y - hy).abs() <= handle_tol {
+            return Some(i);
+        }
+    }
+
+    let edge_tol = (5.0 * scale).round().max(5.0) as i32;
+    if x >= r.x - edge_tol && x <= r.right() + edge_tol {
+        if (y - r.y).abs() <= edge_tol {
+            return Some(1);
+        }
+        if (y - r.bottom()).abs() <= edge_tol {
+            return Some(5);
+        }
+    }
+    if y >= r.y - edge_tol && y <= r.bottom() + edge_tol {
+        if (x - r.right()).abs() <= edge_tol {
+            return Some(3);
+        }
+        if (x - r.x).abs() <= edge_tol {
+            return Some(7);
+        }
+    }
+    None
+}
+
+fn resize_cursor_kind(handle: usize) -> CursorKind {
+    match handle {
+        0 | 4 => CursorKind::ResizeNWSE,
+        2 | 6 => CursorKind::ResizeNESW,
+        1 | 5 => CursorKind::ResizeNS,
+        3 | 7 => CursorKind::ResizeEW,
+        _ => CursorKind::Arrow,
+    }
+}
+
+fn is_over_toolbar_chrome(toolbar_rect: FRect, sub_bar_rect: Option<FRect>, x: f32, y: f32) -> bool {
+    if toolbar_rect.w > 0.0 && toolbar_rect.h > 0.0 && toolbar_rect.contains(x, y) {
+        return true;
+    }
+    if let Some(sub) = sub_bar_rect {
+        if sub.w > 0.0 && sub.h > 0.0 && sub.contains(x, y) {
+            return true;
+        }
+    }
+    false
+}
+
+fn annot_corner_points(r: ScreenRect) -> [(i32, i32); 4] {
+    [
+        (r.x, r.y),
+        (r.right(), r.y),
+        (r.right(), r.bottom()),
+        (r.x, r.bottom()),
+    ]
+}
+
+fn hit_test_annot_corner(r: ScreenRect, x: i32, y: i32, scale: f32) -> Option<usize> {
+    let tol = (7.0 * scale).round().max(7.0) as i32;
+    for (i, (hx, hy)) in annot_corner_points(r).iter().enumerate() {
+        if (x - hx).abs() <= tol && (y - hy).abs() <= tol {
             return Some(i);
         }
     }
     None
 }
 
-fn resize_cursor(handle: usize) -> PCWSTR {
-    match handle {
-        0 | 4 => IDC_SIZENWSE,
-        2 | 6 => IDC_SIZENESW,
-        1 | 5 => IDC_SIZENS,
-        3 | 7 => IDC_SIZEWE,
-        _ => IDC_ARROW,
+fn annot_corner_cursor(corner: usize) -> CursorKind {
+    match corner {
+        0 | 2 => CursorKind::ResizeNWSE,
+        1 | 3 => CursorKind::ResizeNESW,
+        _ => CursorKind::Arrow,
     }
 }
 
-fn overlay_cursor_resource(st: &OverlayState, x: i32, y: i32) -> PCWSTR {
+fn apply_annot_corner_resize(
+    orig: ScreenRect,
+    corner: usize,
+    dx: i32,
+    dy: i32,
+    bounds: ScreenRect,
+) -> ScreenRect {
+    let mut l = orig.x;
+    let mut t = orig.y;
+    let mut r = orig.right();
+    let mut b = orig.bottom();
+    match corner {
+        0 => {
+            l += dx;
+            t += dy;
+        }
+        1 => {
+            r += dx;
+            t += dy;
+        }
+        2 => {
+            r += dx;
+            b += dy;
+        }
+        3 => {
+            l += dx;
+            b += dy;
+        }
+        _ => {}
+    }
+    let next = ScreenRect::from_points(l, t, r, b).clamp_to(bounds);
+    if next.w >= 6 && next.h >= 6 {
+        next
+    } else {
+        orig
+    }
+}
+
+fn dist_to_rect_border(r: ScreenRect, x: i32, y: i32) -> f32 {
+    let cx = r.x as f32 + r.w as f32 * 0.5;
+    let cy = r.y as f32 + r.h as f32 * 0.5;
+    let rx = (r.w as f32 * 0.5).max(0.5);
+    let ry = (r.h as f32 * 0.5).max(0.5);
+    let qx = (x as f32 - cx).abs() - rx;
+    let qy = (y as f32 - cy).abs() - ry;
+    let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+    let inside = qx.max(qy).min(0.0);
+    (outside + inside).abs()
+}
+
+fn dist_to_ellipse_border(r: ScreenRect, x: i32, y: i32) -> f32 {
+    let cx = r.x as f32 + r.w as f32 * 0.5;
+    let cy = r.y as f32 + r.h as f32 * 0.5;
+    let rx = (r.w as f32 * 0.5).max(0.5);
+    let ry = (r.h as f32 * 0.5).max(0.5);
+    let dx = x as f32 - cx;
+    let dy = y as f32 - cy;
+    let nx = dx / rx;
+    let ny = dy / ry;
+    let f = nx * nx + ny * ny - 1.0;
+    let gx = 2.0 * dx / (rx * rx);
+    let gy = 2.0 * dy / (ry * ry);
+    let gmag = (gx * gx + gy * gy).sqrt().max(1e-4);
+    (f / gmag).abs()
+}
+
+fn point_in_rect_padded(r: ScreenRect, x: i32, y: i32, pad: i32) -> bool {
+    x >= r.x - pad && x <= r.right() + pad && y >= r.y - pad && y <= r.bottom() + pad
+}
+
+/// Hit-tests drawn annotations (selected annotation first with full interior hit for effortless
+/// dragging, then remaining annotations topmost-first by stroke/interior).
+fn hit_test_annotation(
+    anns: &[Annotation],
+    selected: Option<usize>,
+    draw_tool: DrawTool,
+    x: i32,
+    y: i32,
+    scale: f32,
+) -> Option<usize> {
+    let hit_one = |ann: &Annotation, allow_interior: bool| -> bool {
+        let stroke_tol = (ann.width * 0.5 + 9.0 * scale).max(10.0);
+        match ann.kind {
+            DrawTool::Mosaic => point_in_rect_padded(ann.rect, x, y, (3.0 * scale).round() as i32),
+            DrawTool::Rect => {
+                if dist_to_rect_border(ann.rect, x, y) <= stroke_tol {
+                    return true;
+                }
+                if allow_interior || ann.rect.w <= 28 || ann.rect.h <= 28 {
+                    point_in_rect_padded(ann.rect, x, y, 0)
+                } else {
+                    false
+                }
+            }
+            DrawTool::Ellipse => {
+                if dist_to_ellipse_border(ann.rect, x, y) <= stroke_tol {
+                    return true;
+                }
+                if allow_interior || ann.rect.w <= 28 || ann.rect.h <= 28 {
+                    let cx = ann.rect.x as f32 + ann.rect.w as f32 * 0.5;
+                    let cy = ann.rect.y as f32 + ann.rect.h as f32 * 0.5;
+                    let rx = (ann.rect.w as f32 * 0.5).max(1.0);
+                    let ry = (ann.rect.h as f32 * 0.5).max(1.0);
+                    let nx = (x as f32 - cx) / rx;
+                    let ny = (y as f32 - cy) / ry;
+                    nx * nx + ny * ny <= 1.0
+                } else {
+                    false
+                }
+            }
+            DrawTool::None => false,
+        }
+    };
+
+    if let Some(idx) = selected {
+        if let Some(ann) = anns.get(idx) {
+            if hit_one(ann, true) {
+                return Some(idx);
+            }
+        }
+    }
+    let interior_for_others = draw_tool == DrawTool::None;
+    for idx in (0..anns.len()).rev() {
+        if Some(idx) == selected {
+            continue;
+        }
+        if hit_one(&anns[idx], interior_for_others) {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn overlay_cursor_kind(st: &OverlayState, x: i32, y: i32) -> CursorKind {
     match st.drag {
-        DragKind::Creating { .. } | DragKind::Annotating { .. } => return IDC_CROSS,
-        DragKind::Moving { .. } => return IDC_ARROW,
-        DragKind::Resizing { handle, .. } => return resize_cursor(handle),
+        DragKind::Creating { .. } | DragKind::Annotating { .. } => return CursorKind::Crosshair,
+        DragKind::Moving { .. } | DragKind::MovingAnnotation { .. } => return CursorKind::Move,
+        DragKind::Resizing { handle, .. } => return resize_cursor_kind(handle),
+        DragKind::ResizingAnnotation { corner, .. } => return annot_corner_cursor(corner),
         DragKind::None => {}
     }
-    if st
-        .btn_rects
-        .iter()
-        .any(|(_, r)| r.contains(x as f32, y as f32))
-    {
-        return IDC_HAND;
+    let fx = x as f32;
+    let fy = y as f32;
+    if st.btn_rects.iter().any(|(_, r)| r.contains(fx, fy)) {
+        return CursorKind::Hand;
+    }
+    if is_over_toolbar_chrome(st.toolbar_rect, st.sub_bar_rect, fx, fy) {
+        return CursorKind::Arrow;
     }
     if let Some(sel) = st.selection {
-        if let Some(handle) = hit_test_handle(sel, x, y) {
-            return resize_cursor(handle);
+        if let Some(handle) = hit_test_resize(sel, x, y, st.scale) {
+            return resize_cursor_kind(handle);
+        }
+        if let Some(idx) = st.selected_annot {
+            if let Some(ann) = st.annotations.get(idx) {
+                if let Some(corner) = hit_test_annot_corner(ann.rect, x, y, st.scale) {
+                    return annot_corner_cursor(corner);
+                }
+            }
         }
         if x >= sel.x && x < sel.right() && y >= sel.y && y < sel.bottom() {
+            if hit_test_annotation(
+                &st.annotations,
+                st.selected_annot,
+                st.draw_tool,
+                x,
+                y,
+                st.scale,
+            )
+            .is_some()
+            {
+                return CursorKind::Move;
+            }
             return if st.draw_tool == DrawTool::None {
-                IDC_ARROW
+                CursorKind::Move
             } else {
-                IDC_CROSS
+                CursorKind::Crosshair
             };
         }
     }
-    IDC_CROSS
+    CursorKind::Crosshair
 }
 
-fn set_cursor_resource(resource: PCWSTR) {
-    unsafe {
-        if let Ok(handle) = LoadCursorW(None, resource) {
-            let _ = SetCursor(Some(handle));
-        }
+fn apply_overlay_cursor(x: i32, y: i32) {
+    let kind = OVERLAY.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|st| overlay_cursor_kind(st, x, y))
+    });
+    if let Some(kind) = kind {
+        set_system_cursor(kind);
     }
 }
 
@@ -386,34 +650,54 @@ fn apply_resize(
     ScreenRect::from_points(l, t, r, b).clamp_to(bounds)
 }
 
+fn toolbar_tooltip(action: ToolbarAction) -> Option<&'static str> {
+    match action {
+        ToolbarAction::DrawRect => Some("矩形标注"),
+        ToolbarAction::DrawEllipse => Some("椭圆标注"),
+        ToolbarAction::DrawMosaic => Some("马赛克"),
+        ToolbarAction::Undo => Some("撤销  Ctrl+Z"),
+        ToolbarAction::Scroll => Some("滚动长截图  Ctrl+L"),
+        ToolbarAction::Ocr => Some("提取文字  Ctrl+O"),
+        ToolbarAction::Translate => Some("截图翻译  Ctrl+T"),
+        ToolbarAction::Save => Some("保存图片  Ctrl+S"),
+        ToolbarAction::Cancel => Some("取消  Esc"),
+        ToolbarAction::Copy => Some("复制  Enter"),
+        ToolbarAction::PickColor(_) | ToolbarAction::PickWidth(_) => None,
+    }
+}
+
+/// Style C (Snipaste / Snow Shot Precision Minimalist): ultra-compact icon-only tool strip
+/// with crisp 1px dividers and icon-only action buttons.
 fn compute_toolbar_layout(
     sel: ScreenRect,
     vrect: ScreenRect,
     scale: f32,
     has_undo: bool,
 ) -> (FRect, Vec<(ToolbarAction, FRect)>) {
-    let btn_h = 30.0 * scale;
-    let pad_x = 8.0 * scale;
-    let pad_y = 6.0 * scale;
-    let gap = 4.0 * scale;
+    let btn_h = 28.0 * scale;
+    let icon_w = 28.0 * scale;
+    let pad_x = 6.0 * scale;
+    let pad_y = 4.0 * scale;
+    let gap = 2.0 * scale;
     let div_w = 10.0 * scale;
 
     let mut draw_items: Vec<(ToolbarAction, f32)> = vec![
-        (ToolbarAction::DrawRect, 32.0 * scale),
-        (ToolbarAction::DrawEllipse, 32.0 * scale),
+        (ToolbarAction::DrawRect, icon_w),
+        (ToolbarAction::DrawEllipse, icon_w),
+        (ToolbarAction::DrawMosaic, icon_w),
     ];
     if has_undo {
-        draw_items.push((ToolbarAction::Undo, 32.0 * scale));
+        draw_items.push((ToolbarAction::Undo, icon_w));
     }
     let items: &[(ToolbarAction, f32)] = &[
-        (ToolbarAction::Scroll, 72.0 * scale),
-        (ToolbarAction::Ocr, 78.0 * scale),
-        (ToolbarAction::Translate, 62.0 * scale),
+        (ToolbarAction::Scroll, icon_w),
+        (ToolbarAction::Ocr, icon_w),
+        (ToolbarAction::Translate, icon_w),
     ];
     let actions: &[(ToolbarAction, f32)] = &[
-        (ToolbarAction::Save, 32.0 * scale),
-        (ToolbarAction::Cancel, 32.0 * scale),
-        (ToolbarAction::Copy, 66.0 * scale),
+        (ToolbarAction::Save, icon_w),
+        (ToolbarAction::Cancel, icon_w),
+        (ToolbarAction::Copy, icon_w),
     ];
 
     let total_w = pad_x * 2.0
@@ -432,13 +716,13 @@ fn compute_toolbar_layout(
     if x + total_w > vrect.w as f32 - margin {
         x = (vrect.w as f32 - total_w - margin).max(margin);
     }
-    let mut y = sel.bottom() as f32 + 10.0 * scale;
+    let mut y = sel.bottom() as f32 + 8.0 * scale;
     if y + total_h > vrect.h as f32 - margin {
-        let above = sel.y as f32 - total_h - 10.0 * scale;
+        let above = sel.y as f32 - total_h - 8.0 * scale;
         y = if above >= margin {
             above
         } else {
-            (sel.bottom() as f32 - total_h - 10.0 * scale).max(margin)
+            (sel.bottom() as f32 - total_h - 8.0 * scale).max(margin)
         };
     }
 
@@ -474,6 +758,7 @@ fn dispatch_action(action: ToolbarAction) {
                     } else {
                         DrawTool::Rect
                     };
+                    st.selected_annot = None;
                     unsafe {
                         let _ = InvalidateRect(Some(st.hwnd), None, false);
                     }
@@ -489,6 +774,23 @@ fn dispatch_action(action: ToolbarAction) {
                     } else {
                         DrawTool::Ellipse
                     };
+                    st.selected_annot = None;
+                    unsafe {
+                        let _ = InvalidateRect(Some(st.hwnd), None, false);
+                    }
+                }
+            });
+            return;
+        }
+        ToolbarAction::DrawMosaic => {
+            OVERLAY.with(|slot| {
+                if let Some(st) = slot.borrow_mut().as_mut() {
+                    st.draw_tool = if st.draw_tool == DrawTool::Mosaic {
+                        DrawTool::None
+                    } else {
+                        DrawTool::Mosaic
+                    };
+                    st.selected_annot = None;
                     unsafe {
                         let _ = InvalidateRect(Some(st.hwnd), None, false);
                     }
@@ -500,6 +802,11 @@ fn dispatch_action(action: ToolbarAction) {
             OVERLAY.with(|slot| {
                 if let Some(st) = slot.borrow_mut().as_mut() {
                     st.annotations.pop();
+                    if let Some(sel_idx) = st.selected_annot {
+                        if sel_idx >= st.annotations.len() {
+                            st.selected_annot = None;
+                        }
+                    }
                     unsafe {
                         let _ = InvalidateRect(Some(st.hwnd), None, false);
                     }
@@ -511,6 +818,13 @@ fn dispatch_action(action: ToolbarAction) {
             OVERLAY.with(|slot| {
                 if let Some(st) = slot.borrow_mut().as_mut() {
                     st.color_idx = idx.min(ANNOT_COLORS.len() - 1);
+                    if let Some(sel_idx) = st.selected_annot {
+                        if let Some(ann) = st.annotations.get_mut(sel_idx) {
+                            if ann.kind != DrawTool::Mosaic {
+                                ann.color = ANNOT_COLORS[st.color_idx];
+                            }
+                        }
+                    }
                     unsafe {
                         let _ = InvalidateRect(Some(st.hwnd), None, false);
                     }
@@ -522,6 +836,11 @@ fn dispatch_action(action: ToolbarAction) {
             OVERLAY.with(|slot| {
                 if let Some(st) = slot.borrow_mut().as_mut() {
                     st.width_idx = idx.min(ANNOT_WIDTHS.len() - 1);
+                    if let Some(sel_idx) = st.selected_annot {
+                        if let Some(ann) = st.annotations.get_mut(sel_idx) {
+                            ann.width = active_annot_width(ann.kind, st.width_idx);
+                        }
+                    }
                     unsafe {
                         let _ = InvalidateRect(Some(st.hwnd), None, false);
                     }
@@ -572,7 +891,8 @@ fn dispatch_action(action: ToolbarAction) {
     let Some((act, img_opt, rect, _mode)) = payload else {
         return;
     };
-    close_overlay();
+    let focus_pt = (act == ToolbarAction::Scroll).then_some((rect.x + rect.w / 2, rect.y + rect.h / 2));
+    close_overlay_focusing(focus_pt);
     post_event(AppEvent::OverlayClosed);
 
     match (act, img_opt) {
@@ -634,8 +954,73 @@ fn maybe_auto_dispatch_direct_mode() -> bool {
     false
 }
 
+/// Builds a compact downsampled tile grid where each pixel equals the exact average BGRA color
+/// of its `block_size × block_size` block inside `rect`.
+fn build_mosaic_tiles(
+    src: &ImageBuf,
+    rect: ScreenRect,
+    block_size: u32,
+) -> Option<(ImageBuf, u32, u32)> {
+    let img_w = src.width as i32;
+    let img_h = src.height as i32;
+    let rx0 = rect.x.clamp(0, img_w);
+    let ry0 = rect.y.clamp(0, img_h);
+    let rx1 = rect.right().clamp(0, img_w);
+    let ry1 = rect.bottom().clamp(0, img_h);
+    if rx1 <= rx0 || ry1 <= ry0 {
+        return None;
+    }
+
+    let bs = block_size.clamp(4, 64) as i32;
+    let tiles_w = ((rx1 - rx0 + bs - 1) / bs).max(1) as u32;
+    let tiles_h = ((ry1 - ry0 + bs - 1) / bs).max(1) as u32;
+    let mut bgra = vec![0u8; (tiles_w * tiles_h * 4) as usize];
+
+    for ty in 0..tiles_h as i32 {
+        let y0 = ry0 + ty * bs;
+        let y1 = (y0 + bs).min(ry1);
+        for tx in 0..tiles_w as i32 {
+            let x0 = rx0 + tx * bs;
+            let x1 = (x0 + bs).min(rx1);
+            let mut sum_b: u64 = 0;
+            let mut sum_g: u64 = 0;
+            let mut sum_r: u64 = 0;
+            let mut cnt: u64 = 0;
+            for py in y0..y1 {
+                let row = (py * img_w) as usize;
+                for px in x0..x1 {
+                    let i = (row + px as usize) * 4;
+                    sum_b += src.bgra[i] as u64;
+                    sum_g += src.bgra[i + 1] as u64;
+                    sum_r += src.bgra[i + 2] as u64;
+                    cnt += 1;
+                }
+            }
+            let out_i = ((ty as u32 * tiles_w + tx as u32) * 4) as usize;
+            if cnt > 0 {
+                bgra[out_i] = (sum_b / cnt) as u8;
+                bgra[out_i + 1] = (sum_g / cnt) as u8;
+                bgra[out_i + 2] = (sum_r / cnt) as u8;
+                bgra[out_i + 3] = 255;
+            }
+        }
+    }
+
+    Some((
+        ImageBuf {
+            width: tiles_w,
+            height: tiles_h,
+            bgra,
+        },
+        bs as u32,
+        rx0 as u32,
+    ))
+}
+
 fn draw_annotation(
+    d2d: &D2dCtx,
     rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+    screen_img: &ImageBuf,
     kind: DrawTool,
     rect: ScreenRect,
     color: Rgba,
@@ -653,6 +1038,31 @@ fn draw_annotation(
             color,
             width,
         ),
+        DrawTool::Mosaic => {
+            let bs = width.round().clamp(4.0, 64.0) as u32;
+            if let Some((tiles_img, eff_bs, rx0)) = build_mosaic_tiles(screen_img, rect, bs) {
+                if let Ok(bmp) = d2d.create_bitmap(&tiles_img) {
+                    let clip = ar.to_d2d();
+                    let ry0 = rect.y.clamp(0, screen_img.height as i32) as f32;
+                    let dst = FRect::new(
+                        rx0 as f32,
+                        ry0,
+                        (tiles_img.width * eff_bs) as f32,
+                        (tiles_img.height * eff_bs) as f32,
+                    );
+                    unsafe {
+                        rt.PushAxisAlignedClip(
+                            &clip,
+                            windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED,
+                        );
+                    }
+                    draw_bitmap(rt, &bmp, dst, None, true);
+                    unsafe {
+                        rt.PopAxisAlignedClip();
+                    }
+                }
+            }
+        }
         DrawTool::None => {}
     }
 }
@@ -712,7 +1122,15 @@ fn paint_overlay(st: &mut OverlayState) {
                 );
             }
             for ann in &st.annotations {
-                draw_annotation(rt, ann.kind, ann.rect, ann.color, ann.width);
+                draw_annotation(
+                    &st.d2d,
+                    rt,
+                    &st.screen_img,
+                    ann.kind,
+                    ann.rect,
+                    ann.color,
+                    ann.width,
+                );
             }
             if let DragKind::Annotating {
                 kind,
@@ -725,12 +1143,46 @@ fn paint_overlay(st: &mut OverlayState) {
                 let pr = ScreenRect::from_points(start_x, start_y, cur_x, cur_y).clamp_to(sel);
                 if pr.w >= 2 && pr.h >= 2 {
                     draw_annotation(
+                        &st.d2d,
                         rt,
+                        &st.screen_img,
                         kind,
                         pr,
                         ANNOT_COLORS[st.color_idx],
-                        ANNOT_WIDTHS[st.width_idx],
+                        active_annot_width(kind, st.width_idx),
                     );
+                    if kind == DrawTool::Mosaic {
+                        stroke_rect(
+                            rt,
+                            FRect::new(pr.x as f32, pr.y as f32, pr.w as f32, pr.h as f32),
+                            p.primary.with_alpha(190),
+                            1.0,
+                        );
+                    }
+                }
+            }
+            // Show subtle corner handles on the currently selected annotation so users can
+            // drag or resize it immediately.
+            if let Some(sel_idx) = st.selected_annot {
+                if let Some(ann) = st.annotations.get(sel_idx) {
+                    if ann.kind != DrawTool::Rect {
+                        stroke_rect(
+                            rt,
+                            FRect::new(
+                                ann.rect.x as f32,
+                                ann.rect.y as f32,
+                                ann.rect.w as f32,
+                                ann.rect.h as f32,
+                            ),
+                            p.primary.with_alpha(175),
+                            1.0,
+                        );
+                    }
+                    for (hx, hy) in annot_corner_points(ann.rect) {
+                        let rad = 3.5;
+                        fill_circle(rt, hx as f32, hy as f32, rad, Rgba::rgb(255, 255, 255));
+                        stroke_ellipse(rt, hx as f32, hy as f32, rad, rad, p.primary, 1.5);
+                    }
                 }
             }
             unsafe {
@@ -738,8 +1190,8 @@ fn paint_overlay(st: &mut OverlayState) {
             }
         }
 
-        // Selection border
-        let border_w = if st.selection.is_some() { 2.0 } else { 1.8 };
+        // Style C crisp 1.5px selection border
+        let border_w = 1.5;
         stroke_rect(
             rt,
             FRect::new(l, t, sel.w as f32, sel.h as f32),
@@ -747,38 +1199,46 @@ fn paint_overlay(st: &mut OverlayState) {
             border_w,
         );
 
-        // 8 crisp white/accent resize handles when selection is committed.
+        // 8 sleek circular precision handles when selection is committed.
         if st.selection.is_some() && sel.w >= 12 && sel.h >= 12 {
             for (hx, hy) in handle_points(sel) {
-                let hs = 4.0;
-                let hr = FRect::new(hx as f32 - hs, hy as f32 - hs, hs * 2.0, hs * 2.0);
-                fill_rect(rt, hr, Rgba::rgb(255, 255, 255));
-                stroke_rect(rt, hr, p.primary, 1.5);
+                let rad = 3.5;
+                fill_circle(rt, hx as f32, hy as f32, rad, Rgba::rgb(255, 255, 255));
+                stroke_ellipse(rt, hx as f32, hy as f32, rad, rad, p.primary, 1.5);
             }
         }
 
-        // Dimensions badge pill above selection.
-        let badge_txt = format!("{} × {} px", sel.w, sel.h);
+        // Style C dark monospace coordinate + live color hex badge above selection.
+        let (cr, cg, cb) = st.screen_img.pixel_rgb(st.cursor_x, st.cursor_y);
+        let badge_txt = if let Some((ref tip, ts)) = st.copied_hex_tip {
+            if ts.elapsed().as_secs_f32() < 1.2 {
+                format!("{} × {} · {tip}", sel.w, sel.h)
+            } else {
+                format!("{} × {} · #{cr:02X}{cg:02X}{cb:02X}", sel.w, sel.h)
+            }
+        } else {
+            format!("{} × {} · #{cr:02X}{cg:02X}{cb:02X}", sel.w, sel.h)
+        };
         let bw = (st
             .d2d
-            .measure_text_width(&badge_txt, 11.5 * s, FontWeight::SemiBold)
+            .measure_mono_text_width(&badge_txt, 10.5 * s, FontWeight::Medium)
             + 16.0 * s)
-            .max(68.0 * s);
-        let bh = 22.0 * s;
+            .max(72.0 * s);
+        let bh = 21.0 * s;
         let bx = l.clamp(6.0, (w as f32 - bw - 6.0).max(6.0));
-        let by = if t >= bh + 8.0 { t - bh - 6.0 } else { t + 6.0 };
+        let by = if t >= bh + 6.0 { t - bh - 5.0 } else { t + 6.0 };
         let badge = FRect::new(bx, by, bw, bh);
-        fill_round_rect(rt, badge, 5.0 * s, p.primary.with_alpha(235));
-        draw_text(
+        fill_round_rect(rt, badge, 4.0 * s, p.hud_dark_bg);
+        stroke_round_rect(rt, badge, 4.0 * s, p.hud_dark_border, 1.0);
+        draw_mono_text(
             &st.d2d,
             rt,
             &badge_txt,
             badge,
-            11.5 * s,
-            FontWeight::SemiBold,
-            Rgba::rgb(255, 255, 255),
+            10.5 * s,
+            FontWeight::Medium,
+            Rgba::rgb(245, 247, 250),
             Align::Center,
-            false,
         );
     } else {
         fill_rect(rt, FRect::new(0.0, 0.0, w as f32, h as f32), p.overlay_mask);
@@ -787,36 +1247,30 @@ fn paint_overlay(st: &mut OverlayState) {
     // Floating hint pill at top when no selection exists yet.
     if st.selection.is_none() {
         let mode_hint = match st.mode {
-            CaptureMode::Normal => "拖选区域或单击窗口，Enter 复制，Esc 取消，C 复制色值",
-            CaptureMode::Scroll => "拖选要滚动截取的区域，Esc 取消",
-            CaptureMode::Ocr => "拖选要识别的文字区域，Esc 取消",
-            CaptureMode::Translate => "拖选要翻译的区域，Esc 取消",
-            CaptureMode::Record => "拖选要录制的区域或单击窗口，松开后开始录制，Esc 取消",
+            CaptureMode::Normal => "拖选区域或单击窗口 · Enter 复制 · Esc 取消 · C 取色",
+            CaptureMode::Scroll => "拖选要滚动截取的区域 · Esc 取消",
+            CaptureMode::Ocr => "拖选要识别的文字区域 · Esc 取消",
+            CaptureMode::Translate => "拖选要翻译的区域 · Esc 取消",
+            CaptureMode::Record => "拖选要录制的区域或单击窗口 · 松开即录制 · Esc 取消",
         };
         let hw = st
             .d2d
-            .measure_text_width(mode_hint, 12.5 * s, FontWeight::Medium)
-            + 28.0 * s;
-        let hh = 32.0 * s;
+            .measure_text_width(mode_hint, 12.0 * s, FontWeight::Medium)
+            + 26.0 * s;
+        let hh = 30.0 * s;
         let hx = (w as f32 - hw) * 0.5;
         let hy = 18.0 * s;
         let pill = FRect::new(hx, hy, hw, hh);
-        draw_shadow_card(
-            rt,
-            pill,
-            16.0 * s,
-            p.bg_elevated.with_alpha(242),
-            p.border,
-            p.shadow,
-        );
+        fill_round_rect(rt, pill, 15.0 * s, p.hud_dark_bg);
+        stroke_round_rect(rt, pill, 15.0 * s, p.hud_dark_border, 1.0);
         draw_text(
             &st.d2d,
             rt,
             mode_hint,
             pill,
-            12.5 * s,
+            12.0 * s,
             FontWeight::Medium,
-            p.text,
+            Rgba::rgb(243, 244, 246),
             Align::Center,
             false,
         );
@@ -829,7 +1283,7 @@ fn paint_overlay(st: &mut OverlayState) {
         draw_magnifier(st, rt);
     }
 
-    // Floating Ant Design toolbar when selection exists and not actively dragging creation.
+    // Style C Precision Minimalist floating toolbar when selection is ready.
     if let Some(sel) = st.selection {
         if !matches!(st.drag, DragKind::Creating { .. }) && sel.w >= 10 && sel.h >= 10 {
             let has_undo = !st.annotations.is_empty();
@@ -837,9 +1291,14 @@ fn paint_overlay(st: &mut OverlayState) {
             st.toolbar_rect = bar;
             st.btn_rects = btns;
 
-            draw_shadow_card(rt, bar, 10.0 * s, p.bg_elevated, p.border, p.shadow);
+            let bar_bg = if p.is_dark {
+                Rgba::hex(0x1B1C20)
+            } else {
+                Rgba::hex(0xFFFFFF)
+            };
+            draw_shadow_card(rt, bar, 8.0 * s, bar_bg, p.border, p.shadow);
 
-            // Dividers after annotation tools and after feature tools.
+            // Hairline dividers between annotate / feature / action groups.
             let div_after = [ToolbarAction::Scroll, ToolbarAction::Save];
             for next_act in div_after {
                 if let Some(pos) = st.btn_rects.iter().position(|(a, _)| *a == next_act) {
@@ -850,9 +1309,9 @@ fn paint_overlay(st: &mut OverlayState) {
                         draw_line(
                             rt,
                             div_x,
-                            bar.y + 10.0 * s,
+                            bar.y + 8.0 * s,
                             div_x,
-                            bar.y + bar.h - 10.0 * s,
+                            bar.y + bar.h - 8.0 * s,
                             p.border,
                             1.0,
                         );
@@ -860,6 +1319,8 @@ fn paint_overlay(st: &mut OverlayState) {
                 }
             }
 
+            let mut hovered_tip: Option<(&'static str, FRect)> = None;
+            let btn_rad = 5.0 * s;
             for (act, r) in &st.btn_rects {
                 let hovered = st.hovered_btn == Some(*act);
                 let (label, icon, kind) = match act {
@@ -881,80 +1342,181 @@ fn paint_overlay(st: &mut OverlayState) {
                             BtnKind::Ghost
                         },
                     ),
+                    ToolbarAction::DrawMosaic => (
+                        "",
+                        Some(VecIcon::Mosaic),
+                        if st.draw_tool == DrawTool::Mosaic {
+                            BtnKind::ActiveSoft
+                        } else {
+                            BtnKind::Ghost
+                        },
+                    ),
                     ToolbarAction::Undo => ("", Some(VecIcon::Undo), BtnKind::Ghost),
-                    ToolbarAction::Scroll => ("长截图", Some(VecIcon::Scroll), BtnKind::Ghost),
-                    ToolbarAction::Ocr => ("提取文字", Some(VecIcon::Ocr), BtnKind::Ghost),
-                    ToolbarAction::Translate => ("翻译", Some(VecIcon::Translate), BtnKind::Ghost),
+                    ToolbarAction::Scroll => ("", Some(VecIcon::Scroll), BtnKind::Ghost),
+                    ToolbarAction::Ocr => ("", Some(VecIcon::Ocr), BtnKind::Ghost),
+                    ToolbarAction::Translate => ("", Some(VecIcon::Translate), BtnKind::Ghost),
                     ToolbarAction::Save => ("", Some(VecIcon::Save), BtnKind::Ghost),
                     ToolbarAction::Cancel => ("", Some(VecIcon::Close), BtnKind::Danger),
-                    ToolbarAction::Copy => ("复制", Some(VecIcon::Check), BtnKind::Primary),
+                    ToolbarAction::Copy => ("", Some(VecIcon::Check), BtnKind::Success),
                     ToolbarAction::PickColor(_) | ToolbarAction::PickWidth(_) => continue,
                 };
-                draw_button(&st.d2d, rt, &p, *r, label, icon, kind, hovered, s);
+                draw_button_with_radius(
+                    &st.d2d, rt, &p, *r, label, icon, kind, hovered, s, btn_rad,
+                );
+                if hovered {
+                    if let Some(tip) = toolbar_tooltip(*act) {
+                        hovered_tip = Some((tip, *r));
+                    }
+                }
             }
 
-            // Compact style popover bar (color dots + stroke width) shown only when Rect or Circle tool is active.
-            if st.draw_tool != DrawTool::None {
-                let sub_h = 34.0 * s;
-                let sub_w = 216.0 * s;
+            // Compact style popover bar: color + stroke width for Rect/Ellipse, or grain size for Mosaic.
+            let style_kind = st
+                .selected_annot
+                .and_then(|idx| st.annotations.get(idx).map(|a| a.kind))
+                .unwrap_or(st.draw_tool);
+            let mut sub_bounds: Option<FRect> = None;
+            if style_kind != DrawTool::None {
+                let is_mosaic = style_kind == DrawTool::Mosaic;
+                let sub_h = 28.0 * s;
+                let sub_w = if is_mosaic { 116.0 * s } else { 196.0 * s };
                 let sub_x = bar
                     .x
                     .clamp(8.0 * s, (st.vrect.w as f32 - sub_w - 8.0 * s).max(8.0 * s));
-                let below = bar.y + bar.h + 6.0 * s;
+                let below = bar.y + bar.h + 5.0 * s;
                 let sub_y = if below + sub_h <= st.vrect.h as f32 - 8.0 * s {
                     below
                 } else {
-                    (bar.y - sub_h - 6.0 * s).max(8.0 * s)
+                    (bar.y - sub_h - 5.0 * s).max(8.0 * s)
                 };
                 let sub = FRect::new(sub_x, sub_y, sub_w, sub_h);
-                draw_shadow_card(rt, sub, 8.0 * s, p.bg_elevated, p.border, p.shadow);
+                sub_bounds = Some(sub);
+                draw_shadow_card(rt, sub, 7.0 * s, bar_bg, p.border, p.shadow);
 
-                let mut sx = sub.x + 12.0 * s;
+                let active_color_idx = st
+                    .selected_annot
+                    .and_then(|idx| st.annotations.get(idx))
+                    .and_then(|a| ANNOT_COLORS.iter().position(|c| *c == a.color))
+                    .unwrap_or(st.color_idx);
+                let active_width_idx = st
+                    .selected_annot
+                    .and_then(|idx| st.annotations.get(idx))
+                    .and_then(|a| {
+                        let table = if a.kind == DrawTool::Mosaic {
+                            &MOSAIC_BLOCKS
+                        } else {
+                            &ANNOT_WIDTHS
+                        };
+                        table.iter().position(|w| (*w - a.width).abs() < 0.5)
+                    })
+                    .unwrap_or(st.width_idx);
+
                 let cy = sub.y + sub.h * 0.5;
-                for (i, col) in ANNOT_COLORS.iter().enumerate() {
-                    let hr = FRect::new(sx - 10.0 * s, cy - 10.0 * s, 20.0 * s, 20.0 * s);
-                    if st.color_idx == i {
-                        stroke_ellipse(rt, sx, cy, 8.5 * s, 8.5 * s, p.text, 1.5);
+                let mut sx = sub.x + 12.0 * s;
+                if is_mosaic {
+                    draw_text(
+                        &st.d2d,
+                        rt,
+                        "颗粒",
+                        FRect::new(sub.x + 10.0 * s, sub.y, 32.0 * s, sub.h),
+                        10.5 * s,
+                        FontWeight::Medium,
+                        p.text_secondary,
+                        Align::Left,
+                        false,
+                    );
+                    sx = sub.x + 50.0 * s;
+                } else {
+                    for (i, col) in ANNOT_COLORS.iter().enumerate() {
+                        let hr = FRect::new(sx - 9.0 * s, cy - 9.0 * s, 18.0 * s, 18.0 * s);
+                        if active_color_idx == i {
+                            stroke_ellipse(rt, sx, cy, 7.5 * s, 7.5 * s, p.primary, 1.5);
+                        }
+                        fill_circle(rt, sx, cy, 5.2 * s, *col);
+                        st.btn_rects.push((ToolbarAction::PickColor(i), hr));
+                        sx += 20.0 * s;
                     }
-                    fill_circle(rt, sx, cy, 6.0 * s, *col);
-                    st.btn_rects.push((ToolbarAction::PickColor(i), hr));
-                    sx += 22.0 * s;
+                    draw_line(
+                        rt,
+                        sx - 5.0 * s,
+                        sub.y + 6.0 * s,
+                        sx - 5.0 * s,
+                        sub.y + sub.h - 6.0 * s,
+                        p.border,
+                        1.0,
+                    );
+                    sx += 11.0 * s;
                 }
-                draw_line(
-                    rt,
-                    sx - 6.0 * s,
-                    sub.y + 8.0 * s,
-                    sx - 6.0 * s,
-                    sub.y + sub.h - 8.0 * s,
-                    p.border,
-                    1.0,
-                );
-                sx += 12.0 * s;
-                let dot_radii = [2.4 * s, 4.0 * s, 5.6 * s];
+                let dot_radii = [2.2 * s, 3.6 * s, 5.0 * s];
                 for (i, rad) in dot_radii.iter().enumerate() {
-                    let hr = FRect::new(sx - 11.0 * s, cy - 11.0 * s, 22.0 * s, 22.0 * s);
-                    if st.width_idx == i {
-                        fill_circle(rt, sx, cy, 9.5 * s, p.primary_bg);
+                    let hr = FRect::new(sx - 10.0 * s, cy - 10.0 * s, 20.0 * s, 20.0 * s);
+                    if active_width_idx == i {
+                        fill_circle(rt, sx, cy, 8.5 * s, p.primary_bg);
                     }
                     fill_circle(
                         rt,
                         sx,
                         cy,
                         *rad,
-                        if st.width_idx == i {
+                        if active_width_idx == i {
                             p.primary
                         } else {
                             p.text_secondary
                         },
                     );
                     st.btn_rects.push((ToolbarAction::PickWidth(i), hr));
-                    sx += 24.0 * s;
+                    sx += 22.0 * s;
                 }
             }
+            st.sub_bar_rect = sub_bounds;
+
+            // Crisp floating dark tooltip on hovered toolbar icon.
+            if let Some((tip, btn_r)) = hovered_tip {
+                let tw = st.d2d.measure_text_width(tip, 10.5 * s, FontWeight::Medium) + 14.0 * s;
+                let th = 22.0 * s;
+                let tx = (btn_r.x + (btn_r.w - tw) * 0.5)
+                    .clamp(6.0 * s, (w as f32 - tw - 6.0 * s).max(6.0 * s));
+                let prefer_below = sub_bounds
+                    .map(|sb| sb.y < bar.y)
+                    .unwrap_or(false)
+                    || bar.y < th + 10.0 * s;
+                let ty = if prefer_below {
+                    let below = bar.y + bar.h + 6.0 * s;
+                    if let Some(sb) = sub_bounds {
+                        if sb.y >= bar.y {
+                            sb.y + sb.h + 5.0 * s
+                        } else {
+                            below
+                        }
+                    } else {
+                        below
+                    }
+                } else {
+                    bar.y - th - 6.0 * s
+                };
+                let tr = FRect::new(tx, ty, tw, th);
+                fill_round_rect(rt, tr, 5.0 * s, p.hud_dark_bg);
+                stroke_round_rect(rt, tr, 5.0 * s, p.hud_dark_border, 1.0);
+                draw_text(
+                    &st.d2d,
+                    rt,
+                    tip,
+                    tr,
+                    10.5 * s,
+                    FontWeight::Medium,
+                    Rgba::rgb(245, 247, 250),
+                    Align::Center,
+                    false,
+                );
+            }
         } else {
+            st.toolbar_rect = FRect::new(0.0, 0.0, 0.0, 0.0);
+            st.sub_bar_rect = None;
             st.btn_rects.clear();
         }
     } else {
+        st.toolbar_rect = FRect::new(0.0, 0.0, 0.0, 0.0);
+        st.sub_bar_rect = None;
         st.btn_rects.clear();
     }
 
@@ -1166,31 +1728,66 @@ extern "system" fn overlay_wnd_proc(
                                 cur_y: y,
                             };
                         }
+                        DragKind::MovingAnnotation {
+                            idx,
+                            start_x,
+                            start_y,
+                            orig,
+                        } => {
+                            if let (Some(sel), Some(ann)) =
+                                (st.selection, st.annotations.get_mut(idx))
+                            {
+                                let max_x = (sel.right() - orig.w).max(sel.x);
+                                let max_y = (sel.bottom() - orig.h).max(sel.y);
+                                ann.rect = ScreenRect {
+                                    x: (orig.x + (x - start_x)).clamp(sel.x, max_x),
+                                    y: (orig.y + (y - start_y)).clamp(sel.y, max_y),
+                                    w: orig.w,
+                                    h: orig.h,
+                                };
+                            }
+                        }
+                        DragKind::ResizingAnnotation {
+                            idx,
+                            corner,
+                            start_x,
+                            start_y,
+                            orig,
+                        } => {
+                            if let (Some(sel), Some(ann)) =
+                                (st.selection, st.annotations.get_mut(idx))
+                            {
+                                ann.rect = apply_annot_corner_resize(
+                                    orig,
+                                    corner,
+                                    x - start_x,
+                                    y - start_y,
+                                    sel,
+                                );
+                            }
+                        }
                     }
                     unsafe {
                         let _ = InvalidateRect(Some(hwnd), None, false);
                     }
                 }
             });
-            let cursor = OVERLAY.with(|slot| {
-                slot.borrow()
-                    .as_ref()
-                    .map(|st| overlay_cursor_resource(st, x, y))
-                    .unwrap_or(IDC_CROSS)
-            });
-            set_cursor_resource(cursor);
+            apply_overlay_cursor(x, y);
             LRESULT(0)
         }
         WM_SETCURSOR => {
             if (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
                 let (sx, sy) = cursor_screen_pos();
-                let cursor = OVERLAY.with(|slot| {
+                let local_xy = OVERLAY.with(|slot| {
                     slot.borrow()
                         .as_ref()
-                        .map(|st| overlay_cursor_resource(st, sx - st.vrect.x, sy - st.vrect.y))
-                        .unwrap_or(IDC_ARROW)
+                        .map(|st| (sx - st.vrect.x, sy - st.vrect.y))
                 });
-                set_cursor_resource(cursor);
+                if let Some((lx, ly)) = local_xy {
+                    apply_overlay_cursor(lx, ly);
+                } else {
+                    set_system_cursor(CursorKind::Arrow);
+                }
                 LRESULT(1)
             } else {
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
@@ -1208,23 +1805,12 @@ extern "system" fn overlay_wnd_proc(
                         return (Some(*act), false);
                     }
                 }
+                // Absorb clicks on toolbar gaps/dividers/sub-bar padding so they never wipe selection.
+                if is_over_toolbar_chrome(st.toolbar_rect, st.sub_bar_rect, x as f32, y as f32) {
+                    return (None, false);
+                }
                 if let Some(sel) = st.selection {
-                    if st.draw_tool != DrawTool::None
-                        && x >= sel.x
-                        && x < sel.right()
-                        && y >= sel.y
-                        && y < sel.bottom()
-                    {
-                        st.drag = DragKind::Annotating {
-                            kind: st.draw_tool,
-                            start_x: x,
-                            start_y: y,
-                            cur_x: x,
-                            cur_y: y,
-                        };
-                        return (None, true);
-                    }
-                    if let Some(h) = hit_test_handle(sel, x, y) {
+                    if let Some(h) = hit_test_resize(sel, x, y, st.scale) {
                         st.drag = DragKind::Resizing {
                             handle: h,
                             start_x: x,
@@ -1233,22 +1819,77 @@ extern "system" fn overlay_wnd_proc(
                         };
                         return (None, true);
                     }
+                    if let Some(sel_idx) = st.selected_annot {
+                        if let Some(ann) = st.annotations.get(sel_idx).copied() {
+                            if let Some(corner) = hit_test_annot_corner(ann.rect, x, y, st.scale) {
+                                st.drag = DragKind::ResizingAnnotation {
+                                    idx: sel_idx,
+                                    corner,
+                                    start_x: x,
+                                    start_y: y,
+                                    orig: ann.rect,
+                                };
+                                return (None, true);
+                            }
+                        }
+                    }
                     if x >= sel.x && x < sel.right() && y >= sel.y && y < sel.bottom() {
-                        st.drag = DragKind::Moving {
-                            start_x: x,
-                            start_y: y,
-                            orig: sel,
-                        };
+                        if let Some(hit_idx) = hit_test_annotation(
+                            &st.annotations,
+                            st.selected_annot,
+                            st.draw_tool,
+                            x,
+                            y,
+                            st.scale,
+                        ) {
+                            let orig = st.annotations[hit_idx].rect;
+                            st.selected_annot = Some(hit_idx);
+                            st.drag = DragKind::MovingAnnotation {
+                                idx: hit_idx,
+                                start_x: x,
+                                start_y: y,
+                                orig,
+                            };
+                            unsafe {
+                                let _ = InvalidateRect(Some(hwnd), None, false);
+                            }
+                            return (None, true);
+                        }
+                        st.selected_annot = None;
+                        if st.draw_tool != DrawTool::None {
+                            st.drag = DragKind::Annotating {
+                                kind: st.draw_tool,
+                                start_x: x,
+                                start_y: y,
+                                cur_x: x,
+                                cur_y: y,
+                            };
+                        } else {
+                            st.drag = DragKind::Moving {
+                                start_x: x,
+                                start_y: y,
+                                orig: sel,
+                            };
+                        }
+                        unsafe {
+                            let _ = InvalidateRect(Some(hwnd), None, false);
+                        }
                         return (None, true);
                     }
                 }
-                reset_annotation_state(&mut st.draw_tool, &mut st.annotations);
+                reset_annotation_state(
+                    &mut st.draw_tool,
+                    &mut st.annotations,
+                    &mut st.selected_annot,
+                );
                 st.drag = DragKind::Creating {
                     start_x: x,
                     start_y: y,
                 };
                 st.selection = None;
                 st.hovered_btn = None;
+                st.toolbar_rect = FRect::new(0.0, 0.0, 0.0, 0.0);
+                st.sub_bar_rect = None;
                 st.btn_rects.clear();
                 unsafe {
                     let _ = InvalidateRect(Some(hwnd), None, false);
@@ -1262,6 +1903,8 @@ extern "system" fn overlay_wnd_proc(
             }
             if let Some(act) = clicked_btn {
                 dispatch_action(act);
+            } else {
+                apply_overlay_cursor(x, y);
             }
             LRESULT(0)
         }
@@ -1303,7 +1946,10 @@ extern "system" fn overlay_wnd_proc(
                         }
                         true
                     }
-                    DragKind::Moving { .. } | DragKind::Resizing { .. } => {
+                    DragKind::Moving { .. }
+                    | DragKind::Resizing { .. }
+                    | DragKind::MovingAnnotation { .. }
+                    | DragKind::ResizingAnnotation { .. } => {
                         unsafe {
                             let _ = InvalidateRect(Some(hwnd), None, false);
                         }
@@ -1323,8 +1969,9 @@ extern "system" fn overlay_wnd_proc(
                                     kind,
                                     rect,
                                     color: ANNOT_COLORS[st.color_idx],
-                                    width: ANNOT_WIDTHS[st.width_idx],
+                                    width: active_annot_width(kind, st.width_idx),
                                 });
+                                st.selected_annot = Some(st.annotations.len() - 1);
                             }
                         }
                         unsafe {
@@ -1335,17 +1982,34 @@ extern "system" fn overlay_wnd_proc(
                     DragKind::None => false,
                 }
             });
-            if was_creating {
-                maybe_auto_dispatch_direct_mode();
+            let dispatched = was_creating && maybe_auto_dispatch_direct_mode();
+            if !dispatched {
+                apply_overlay_cursor(x, y);
             }
             LRESULT(0)
         }
         WM_LBUTTONDBLCLK => {
+            let (x, y) = lparam_xy(lparam);
             let can_copy = OVERLAY.with(|slot| {
                 slot.borrow()
                     .as_ref()
                     .map(|s| {
                         s.draw_tool == DrawTool::None
+                            && !is_over_toolbar_chrome(
+                                s.toolbar_rect,
+                                s.sub_bar_rect,
+                                x as f32,
+                                y as f32,
+                            )
+                            && hit_test_annotation(
+                                &s.annotations,
+                                s.selected_annot,
+                                s.draw_tool,
+                                x,
+                                y,
+                                s.scale,
+                            )
+                            .is_none()
                             && s.selection.map(|r| r.w >= 10 && r.h >= 10).unwrap_or(false)
                     })
                     .unwrap_or(false)
@@ -1356,14 +2020,21 @@ extern "system" fn overlay_wnd_proc(
             LRESULT(0)
         }
         WM_RBUTTONUP => {
+            let (x, y) = lparam_xy(lparam);
             let reset = OVERLAY.with(|slot| {
                 let mut guard = slot.borrow_mut();
                 if let Some(st) = guard.as_mut() {
                     if st.selection.is_some() {
-                        reset_annotation_state(&mut st.draw_tool, &mut st.annotations);
+                        reset_annotation_state(
+                            &mut st.draw_tool,
+                            &mut st.annotations,
+                            &mut st.selected_annot,
+                        );
                         st.drag = DragKind::None;
                         st.selection = None;
                         st.hovered_btn = None;
+                        st.toolbar_rect = FRect::new(0.0, 0.0, 0.0, 0.0);
+                        st.sub_bar_rect = None;
                         st.btn_rects.clear();
                         unsafe {
                             let _ = InvalidateRect(Some(hwnd), None, false);
@@ -1375,6 +2046,8 @@ extern "system" fn overlay_wnd_proc(
             });
             if !reset {
                 dispatch_action(ToolbarAction::Cancel);
+            } else {
+                apply_overlay_cursor(x, y);
             }
             LRESULT(0)
         }
@@ -1419,6 +2092,19 @@ extern "system" fn overlay_wnd_proc(
                         }
                     }
                 }
+            } else if vk == VK_DELETE.0 || vk == VK_BACK.0 {
+                OVERLAY.with(|slot| {
+                    if let Some(st) = slot.borrow_mut().as_mut() {
+                        if let Some(idx) = st.selected_annot.take() {
+                            if idx < st.annotations.len() {
+                                st.annotations.remove(idx);
+                                unsafe {
+                                    let _ = InvalidateRect(Some(hwnd), None, false);
+                                }
+                            }
+                        }
+                    }
+                });
             } else if matches!(vk, 0x25..=0x28) {
                 let step = if shift { 10 } else { 1 };
                 let (dx, dy) = match vk {
@@ -1429,10 +2115,28 @@ extern "system" fn overlay_wnd_proc(
                 };
                 OVERLAY.with(|slot| {
                     if let Some(st) = slot.borrow_mut().as_mut() {
-                        if let Some(mut sel) = st.selection {
-                            sel.x = (sel.x + dx).clamp(0, st.vrect.w - sel.w);
-                            sel.y = (sel.y + dy).clamp(0, st.vrect.h - sel.h);
-                            st.selection = Some(sel);
+                        if let Some(sel) = st.selection {
+                            if let Some(idx) = st.selected_annot {
+                                if let Some(ann) = st.annotations.get_mut(idx) {
+                                    let max_x = (sel.right() - ann.rect.w).max(sel.x);
+                                    let max_y = (sel.bottom() - ann.rect.h).max(sel.y);
+                                    ann.rect.x = (ann.rect.x + dx).clamp(sel.x, max_x);
+                                    ann.rect.y = (ann.rect.y + dy).clamp(sel.y, max_y);
+                                    unsafe {
+                                        let _ = InvalidateRect(Some(hwnd), None, false);
+                                    }
+                                    return;
+                                }
+                            }
+                            let mut next = sel;
+                            next.x = (next.x + dx).clamp(0, st.vrect.w - next.w);
+                            next.y = (next.y + dy).clamp(0, st.vrect.h - next.h);
+                            translate_annotations(
+                                &mut st.annotations,
+                                next.x - sel.x,
+                                next.y - sel.y,
+                            );
+                            st.selection = Some(next);
                             unsafe {
                                 let _ = InvalidateRect(Some(hwnd), None, false);
                             }
@@ -1449,11 +2153,75 @@ extern "system" fn overlay_wnd_proc(
     }
 }
 
-/// Anti-aliased SDF stroke rasterizer that bakes rectangle/ellipse annotations into BGRA8 pixels.
+fn bake_mosaic_region(img: &mut ImageBuf, sel: ScreenRect, rect: ScreenRect, block_size: u32) {
+    let w = img.width as i32;
+    let h = img.height as i32;
+    let origin_x = rect.x - sel.x;
+    let origin_y = rect.y - sel.y;
+    let rx0 = origin_x.clamp(0, w);
+    let ry0 = origin_y.clamp(0, h);
+    let rx1 = (rect.right() - sel.x).clamp(0, w);
+    let ry1 = (rect.bottom() - sel.y).clamp(0, h);
+    if rx1 <= rx0 || ry1 <= ry0 {
+        return;
+    }
+
+    let bs = block_size.clamp(4, 64) as i32;
+    let first_tx = (rx0 - origin_x).div_euclid(bs);
+    let first_ty = (ry0 - origin_y).div_euclid(bs);
+    let last_tx = (rx1 - 1 - origin_x).div_euclid(bs);
+    let last_ty = (ry1 - 1 - origin_y).div_euclid(bs);
+
+    for ty in first_ty..=last_ty {
+        let y0 = (origin_y + ty * bs).max(ry0);
+        let y1 = (origin_y + (ty + 1) * bs).min(ry1);
+        for tx in first_tx..=last_tx {
+            let x0 = (origin_x + tx * bs).max(rx0);
+            let x1 = (origin_x + (tx + 1) * bs).min(rx1);
+            let mut sum_b: u64 = 0;
+            let mut sum_g: u64 = 0;
+            let mut sum_r: u64 = 0;
+            let mut cnt: u64 = 0;
+            for py in y0..y1 {
+                let row = (py * w) as usize;
+                for px in x0..x1 {
+                    let i = (row + px as usize) * 4;
+                    sum_b += img.bgra[i] as u64;
+                    sum_g += img.bgra[i + 1] as u64;
+                    sum_r += img.bgra[i + 2] as u64;
+                    cnt += 1;
+                }
+            }
+            if cnt == 0 {
+                continue;
+            }
+            let avg_b = (sum_b / cnt) as u8;
+            let avg_g = (sum_g / cnt) as u8;
+            let avg_r = (sum_r / cnt) as u8;
+            for py in y0..y1 {
+                let row = (py * w) as usize;
+                for px in x0..x1 {
+                    let i = (row + px as usize) * 4;
+                    img.bgra[i] = avg_b;
+                    img.bgra[i + 1] = avg_g;
+                    img.bgra[i + 2] = avg_r;
+                    img.bgra[i + 3] = 255;
+                }
+            }
+        }
+    }
+}
+
+/// Anti-aliased SDF stroke rasterizer + pixel-block mosaic baker for copied/saved captures.
 fn bake_annotations(img: &mut ImageBuf, sel: ScreenRect, anns: &[Annotation]) {
     let w = img.width as i32;
     let h = img.height as i32;
     for ann in anns {
+        if ann.kind == DrawTool::Mosaic {
+            let bs = ann.width.round().clamp(4.0, 64.0) as u32;
+            bake_mosaic_region(img, sel, ann.rect, bs);
+            continue;
+        }
         let lx = (ann.rect.x - sel.x) as f32;
         let ly = (ann.rect.y - sel.y) as f32;
         let rw = ann.rect.w as f32;
@@ -1497,7 +2265,7 @@ fn bake_annotations(img: &mut ImageBuf, sel: ScreenRect, anns: &[Annotation]) {
                         let gmag = (gx * gx + gy * gy).sqrt().max(1e-4);
                         (f / gmag).abs()
                     }
-                    DrawTool::None => continue,
+                    DrawTool::Mosaic | DrawTool::None => continue,
                 };
                 let cov = (half_sw + 0.75 - dist).clamp(0.0, 1.0);
                 if cov <= 0.0 {
@@ -1618,6 +2386,7 @@ mod tests {
     #[test]
     fn resetting_annotation_state_clears_tool_and_history() {
         let mut tool = DrawTool::Ellipse;
+        let mut selected = Some(0);
         let mut anns = vec![Annotation {
             kind: DrawTool::Ellipse,
             rect: ScreenRect {
@@ -1630,10 +2399,11 @@ mod tests {
             width: ANNOT_WIDTHS[1],
         }];
 
-        reset_annotation_state(&mut tool, &mut anns);
+        reset_annotation_state(&mut tool, &mut anns, &mut selected);
 
         assert_eq!(tool, DrawTool::None);
         assert!(anns.is_empty());
+        assert_eq!(selected, None);
     }
 
     #[test]
@@ -1670,5 +2440,141 @@ mod tests {
             "expected clipped bottom edge, got ({r2},{g2},{b2})"
         );
         assert_eq!(img.pixel_rgb(10, 10), (255, 255, 255));
+    }
+
+    #[test]
+    fn hit_test_resize_covers_corners_and_full_border_edges() {
+        let sel = ScreenRect {
+            x: 100,
+            y: 80,
+            w: 300,
+            h: 200,
+        };
+        // Corners take priority
+        assert_eq!(hit_test_resize(sel, 100, 80, 1.0), Some(0));
+        assert_eq!(hit_test_resize(sel, 400, 80, 1.0), Some(2));
+        assert_eq!(hit_test_resize(sel, 400, 280, 1.0), Some(4));
+        assert_eq!(hit_test_resize(sel, 100, 280, 1.0), Some(6));
+        // Arbitrary points along all 4 border edges (not just midpoints!)
+        assert_eq!(hit_test_resize(sel, 160, 82, 1.0), Some(1)); // top
+        assert_eq!(hit_test_resize(sel, 330, 278, 1.0), Some(5)); // bottom
+        assert_eq!(hit_test_resize(sel, 398, 135, 1.0), Some(3)); // right
+        assert_eq!(hit_test_resize(sel, 102, 220, 1.0), Some(7)); // left
+        // Interior returns None (so Grab/Annotate wins)
+        assert_eq!(hit_test_resize(sel, 200, 180, 1.0), None);
+        // Far outside returns None (so Crosshair wins)
+        assert_eq!(hit_test_resize(sel, 50, 50, 1.0), None);
+    }
+
+    #[test]
+    fn toolbar_chrome_guard_protects_gaps_and_sub_bar() {
+        let tb = FRect::new(100.0, 300.0, 260.0, 36.0);
+        let sub = Some(FRect::new(100.0, 341.0, 196.0, 28.0));
+        assert!(is_over_toolbar_chrome(tb, sub, 150.0, 318.0));
+        assert!(is_over_toolbar_chrome(tb, sub, 140.0, 355.0));
+        assert!(!is_over_toolbar_chrome(tb, sub, 50.0, 50.0));
+        assert!(!is_over_toolbar_chrome(
+            FRect::new(0.0, 0.0, 0.0, 0.0),
+            None,
+            0.0,
+            0.0
+        ));
+    }
+
+    #[test]
+    fn hit_test_annotation_supports_moving_boxes_ellipses_and_mosaics() {
+        let anns = vec![
+            Annotation {
+                kind: DrawTool::Rect,
+                rect: ScreenRect {
+                    x: 100,
+                    y: 100,
+                    w: 140,
+                    h: 90,
+                },
+                color: ANNOT_COLORS[0],
+                width: 2.5,
+            },
+            Annotation {
+                kind: DrawTool::Mosaic,
+                rect: ScreenRect {
+                    x: 300,
+                    y: 120,
+                    w: 80,
+                    h: 50,
+                },
+                color: ANNOT_COLORS[0],
+                width: 10.0,
+            },
+        ];
+
+        // Selected Rect hits anywhere inside AND along its border even while DrawTool::Rect is active
+        assert_eq!(
+            hit_test_annotation(&anns, Some(0), DrawTool::Rect, 170, 145, 1.0),
+            Some(0)
+        );
+        // Unselected Rect hits generously along its border while drawing another tool (e.g. Mosaic)
+        assert_eq!(
+            hit_test_annotation(&anns, None, DrawTool::Mosaic, 100, 145, 1.0),
+            Some(0)
+        );
+        // Hollow interior of unselected Rect stays free when drawing Mosaic inside it
+        assert_eq!(
+            hit_test_annotation(&anns, None, DrawTool::Mosaic, 170, 145, 1.0),
+            None
+        );
+        // Mosaic is solid and always hits anywhere inside
+        assert_eq!(
+            hit_test_annotation(&anns, None, DrawTool::Rect, 340, 145, 1.0),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn bake_annotations_averages_pixels_into_mosaic_blocks() {
+        // 40x40 alternating black/white pixel checkerboard
+        let mut bgra = vec![0u8; 40 * 40 * 4];
+        for y in 0..40 {
+            for x in 0..40 {
+                let v = if (x + y) % 2 == 0 { 250u8 } else { 10u8 };
+                let i = (y * 40 + x) * 4;
+                bgra[i] = v;
+                bgra[i + 1] = v;
+                bgra[i + 2] = v;
+                bgra[i + 3] = 255;
+            }
+        }
+        let mut img = ImageBuf {
+            width: 40,
+            height: 40,
+            bgra,
+        };
+        let sel = ScreenRect {
+            x: 10,
+            y: 10,
+            w: 40,
+            h: 40,
+        };
+        let anns = vec![Annotation {
+            kind: DrawTool::Mosaic,
+            rect: ScreenRect {
+                x: 20,
+                y: 20,
+                w: 20,
+                h: 20,
+            },
+            color: ANNOT_COLORS[0],
+            width: 10.0,
+        }];
+
+        bake_annotations(&mut img, sel, &anns);
+
+        // Inside the mosaic block (local 10..30), alternating 250/10 averages to ~130 uniformly.
+        let p1 = img.pixel_rgb(12, 12);
+        let p2 = img.pixel_rgb(15, 16);
+        assert_eq!(p1, p2);
+        assert!((125..=135).contains(&p1.0), "expected ~130 avg, got {p1:?}");
+        // Outside the mosaic block (local 2,2), original checkerboard pixel stays intact (250).
+        assert_eq!(img.pixel_rgb(2, 2), (250, 250, 250));
     }
 }

@@ -2,20 +2,23 @@ use crate::config::{
     AccentPreset, AppConfig, ScrollMode, ThemeMode, TranslateEngine, HOTKEY_ACTION_COUNT,
     HOTKEY_SLOT_COUNT,
 };
+use crate::cursor::{set_system_cursor, track_mouse_leave, CursorKind, WM_MOUSELEAVE_MSG};
 use crate::d2d::{
-    draw_bitmap, draw_button, draw_line, draw_text, fill_circle, fill_rect, fill_round_rect,
-    stroke_round_rect, Align, BtnKind, D2dCtx, FRect, FontWeight,
+    draw_bitmap, draw_button, draw_button_with_radius, draw_line, draw_mono_text, draw_soft_card,
+    draw_text, fill_circle, fill_rect, fill_round_rect, stroke_round_rect, Align, BtnKind, D2dCtx,
+    FRect, FontWeight,
 };
 use crate::events::{post_event, AppEvent, CaptureMode};
 use crate::icon::{create_app_hicon, draw_vec_icon, generate_brand_rgba, VecIcon};
 use crate::log_info;
 use crate::ocr::available_languages;
-use crate::theme::Palette;
+use crate::theme::{Palette, Rgba};
 use crate::translate::{lang_label, SOURCE_LANGS, TARGET_LANGS};
 use crate::win_util::{
-    current_process_ram_mb, dpi_scale_for_window, enable_dark_titlebar, enable_rounded_corners,
-    extend_frame_top_1px, format_vk_hotkey, is_autostart_enabled, open_folder, read_window_text,
-    register_window_class_default, set_autostart_enabled, set_window_text, wide_null,
+    current_process_ram_mb, cursor_screen_pos, dpi_scale_for_window, enable_dark_titlebar,
+    enable_rounded_corners, extend_frame_top_1px, format_vk_hotkey, is_autostart_enabled,
+    open_folder, read_window_text, register_window_class_default, set_autostart_enabled,
+    set_window_text, wide_null,
 };
 use std::cell::RefCell;
 use windows::core::{w, PCWSTR};
@@ -23,8 +26,8 @@ use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, W
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap;
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, ClientToScreen, CreateFontW, CreateSolidBrush, DeleteObject, EndPaint,
-    GetMonitorInfoW, InvalidateRect, MonitorFromWindow, SetBkColor, SetTextColor, UpdateWindow,
-    HBRUSH, HDC, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
+    GetMonitorInfoW, InvalidateRect, MonitorFromWindow, ScreenToClient, SetBkColor, SetTextColor,
+    UpdateWindow, HBRUSH, HDC, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -34,13 +37,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, GetClientRect,
     GetSystemMetrics, IsZoomed, PostMessageW, SendMessageW, SetForegroundWindow, SetWindowPos,
-    ShowWindow, TrackPopupMenu, EN_CHANGE, ES_AUTOHSCROLL, ES_PASSWORD, HMENU, ICON_BIG,
+    ShowWindow, TrackPopupMenu, EN_CHANGE, ES_AUTOHSCROLL, ES_PASSWORD, HMENU, HTCLIENT, ICON_BIG,
     ICON_SMALL, MF_STRING, MINMAXINFO, NCCALCSIZE_PARAMS, SM_CXFRAME, SM_CXPADDEDBORDER,
     SM_CYFRAME, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE,
     SW_MINIMIZE, SW_RESTORE, SW_SHOW, TPM_LEFTALIGN, TPM_RETURNCMD, TPM_TOPALIGN, WM_CLOSE,
     WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_KEYUP,
-    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT, WM_SETFONT,
-    WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_CHILD, WS_EX_WINDOWEDGE, WS_OVERLAPPEDWINDOW,
+    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCHITTEST, WM_PAINT,
+    WM_SETCURSOR, WM_SETFONT, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WS_CHILD, WS_EX_WINDOWEDGE,
+    WS_OVERLAPPEDWINDOW,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -468,7 +472,7 @@ fn paint_main(s: &mut MainWinState) -> [EditControlPlacement; 3] {
     let rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget = &rt_hwnd;
     let p = s.palette;
     let sc = s.scale;
-    let side_w = 204.0 * sc;
+    let side_w = 198.0 * sc;
 
     s.hits.clear();
 
@@ -480,69 +484,68 @@ fn paint_main(s: &mut MainWinState) -> [EditControlPlacement; 3] {
     // Main canvas background
     fill_rect(rt, FRect::new(0.0, 0.0, w as f32, h as f32), p.bg_layout);
 
-    // Left navigation sidebar (204px fixed width)
+    // Left navigation sidebar (Style A: clean elevated rail + hairline divider)
     fill_rect(rt, FRect::new(0.0, 0.0, side_w, h as f32), p.bg_sidebar);
     draw_line(rt, side_w, 0.0, side_w, h as f32, p.border_secondary, 1.0);
 
-    // Brand mark + LiteShot wordmark
+    // Brand mark with subtle ambient accent halo + crisp neutral wordmark
+    let logo_r = FRect::new(18.0 * sc, 20.0 * sc, 30.0 * sc, 30.0 * sc);
+    fill_round_rect(
+        rt,
+        FRect::new(
+            logo_r.x - 2.0 * sc,
+            logo_r.y + 1.0 * sc,
+            logo_r.w + 4.0 * sc,
+            logo_r.h + 4.0 * sc,
+        ),
+        10.0 * sc,
+        p.primary_glow.with_alpha(if p.is_dark { 52 } else { 40 }),
+    );
     if let Some(bmp) = &s.logo_bmp {
-        draw_bitmap(
-            rt,
-            bmp,
-            FRect::new(20.0 * sc, 20.0 * sc, 30.0 * sc, 30.0 * sc),
-            None,
-            false,
-        );
+        draw_bitmap(rt, bmp, logo_r, None, false);
     }
     draw_text(
         &s.d2d,
         rt,
         "LiteShot",
-        FRect::new(58.0 * sc, 18.0 * sc, 130.0 * sc, 34.0 * sc),
-        17.0 * sc,
+        FRect::new(56.0 * sc, 18.0 * sc, 130.0 * sc, 34.0 * sc),
+        16.5 * sc,
         FontWeight::Bold,
-        p.primary,
+        p.text,
         Align::Left,
         false,
     );
 
-    // Sidebar nav items
+    // Sidebar nav items (clean rounded pill tabs)
     let nav_items = [
         (Page::Home, "首页", VecIcon::Home),
         (Page::Settings, "设置", VecIcon::Settings),
         (Page::About, "关于", VecIcon::Info),
     ];
-    let mut ny = 76.0 * sc;
+    let mut ny = 74.0 * sc;
     for (pg, lbl, ic) in nav_items {
-        let nr = FRect::new(12.0 * sc, ny, side_w - 24.0 * sc, 38.0 * sc);
+        let nr = FRect::new(14.0 * sc, ny, side_w - 28.0 * sc, 36.0 * sc);
         let active = s.page == pg;
         let hov = s.hovered == Some(HitId::Nav(pg));
         if active {
             fill_round_rect(rt, nr, p.radius * sc, p.primary_bg);
-            // Left active accent bar
-            fill_round_rect(
-                rt,
-                FRect::new(nr.x, nr.y + 8.0 * sc, 3.0 * sc, nr.h - 16.0 * sc),
-                1.5,
-                p.primary,
-            );
         } else if hov {
             fill_round_rect(rt, nr, p.radius * sc, p.bg_hover);
         }
         let col = if active { p.primary } else { p.text_secondary };
         let ir = FRect::new(
-            nr.x + 14.0 * sc,
-            nr.y + (nr.h - 16.0 * sc) * 0.5,
-            16.0 * sc,
-            16.0 * sc,
+            nr.x + 12.0 * sc,
+            nr.y + (nr.h - 15.0 * sc) * 0.5,
+            15.0 * sc,
+            15.0 * sc,
         );
-        let _ = draw_vec_icon(rt, ic, ir.to_d2d(), col, 1.6 * sc);
+        let _ = draw_vec_icon(rt, ic, ir.to_d2d(), col, 1.65 * sc);
         draw_text(
             &s.d2d,
             rt,
             lbl,
-            FRect::new(nr.x + 38.0 * sc, nr.y, nr.w - 46.0 * sc, nr.h),
-            13.5 * sc,
+            FRect::new(nr.x + 36.0 * sc, nr.y, nr.w - 44.0 * sc, nr.h),
+            13.0 * sc,
             if active {
                 FontWeight::SemiBold
             } else {
@@ -553,34 +556,64 @@ fn paint_main(s: &mut MainWinState) -> [EditControlPlacement; 3] {
             false,
         );
         s.hits.push((HitId::Nav(pg), nr));
-        ny += 44.0 * sc;
+        ny += 42.0 * sc;
     }
 
-    // Bottom theme quick toggle & RAM pill in sidebar
+    // Bottom theme quick toggle (soft recessed pill surface)
     let theme_r = FRect::new(
         14.0 * sc,
         h as f32 - 52.0 * sc,
         side_w - 28.0 * sc,
         34.0 * sc,
     );
-    draw_button(
+    let theme_hov = s.hovered == Some(HitId::ThemeToggle);
+    fill_round_rect(
+        rt,
+        theme_r,
+        p.radius * sc,
+        if theme_hov { p.bg_active } else { p.bg_hover },
+    );
+    if theme_hov {
+        stroke_round_rect(rt, theme_r, p.radius * sc, p.border, 1.0);
+    }
+    let theme_ic = if p.is_dark {
+        VecIcon::Sun
+    } else {
+        VecIcon::Moon
+    };
+    let theme_lbl = if p.is_dark {
+        "浅色外观"
+    } else {
+        "深色外观"
+    };
+    let tir = FRect::new(
+        theme_r.x + 12.0 * sc,
+        theme_r.y + (theme_r.h - 15.0 * sc) * 0.5,
+        15.0 * sc,
+        15.0 * sc,
+    );
+    let _ = draw_vec_icon(
+        rt,
+        theme_ic,
+        tir.to_d2d(),
+        if theme_hov { p.text } else { p.text_secondary },
+        1.6 * sc,
+    );
+    draw_text(
         &s.d2d,
         rt,
-        &p,
-        theme_r,
-        if p.is_dark {
-            "浅色主题"
-        } else {
-            "深色主题"
-        },
-        Some(if p.is_dark {
-            VecIcon::Sun
-        } else {
-            VecIcon::Moon
-        }),
-        BtnKind::Default,
-        s.hovered == Some(HitId::ThemeToggle),
-        sc,
+        theme_lbl,
+        FRect::new(
+            theme_r.x + 34.0 * sc,
+            theme_r.y,
+            theme_r.w - 42.0 * sc,
+            theme_r.h,
+        ),
+        12.5 * sc,
+        FontWeight::Medium,
+        if theme_hov { p.text } else { p.text_secondary },
+        Align::Left,
+        false,
     );
     s.hits.push((HitId::ThemeToggle, theme_r));
 
@@ -752,35 +785,59 @@ fn paint_home(
     let pad = 28.0 * sc;
     let inner_w = cw - pad * 2.0;
 
+    // Style A header: crisp title + subtle subtitle + pill shortcut button
     draw_text(
         &s.d2d,
         rt,
-        "快捷操作",
-        FRect::new(cx + pad, 38.0 * sc, inner_w - 130.0 * sc, 32.0 * sc),
-        20.0 * sc,
+        "快捷捕获",
+        FRect::new(cx + pad, 34.0 * sc, inner_w - 130.0 * sc, 26.0 * sc),
+        19.0 * sc,
         FontWeight::Bold,
         p.text,
         Align::Left,
         false,
     );
-    let hk_link_r = FRect::new(cx + cw - pad - 108.0 * sc, 40.0 * sc, 108.0 * sc, 30.0 * sc);
-    draw_button(
+    draw_text(
+        &s.d2d,
+        rt,
+        "全局热键随时呼出，轻量零后台占用",
+        FRect::new(cx + pad, 61.0 * sc, inner_w - 130.0 * sc, 18.0 * sc),
+        11.5 * sc,
+        FontWeight::Normal,
+        p.text_muted,
+        Align::Left,
+        false,
+    );
+
+    let hk_link_r = FRect::new(cx + cw - pad - 108.0 * sc, 42.0 * sc, 108.0 * sc, 30.0 * sc);
+    let hk_hov = s.hovered == Some(HitId::OpenHotkeySettings);
+    fill_round_rect(
+        rt,
+        hk_link_r,
+        15.0 * sc,
+        if hk_hov { p.bg_active } else { p.bg_hover },
+    );
+    if hk_hov {
+        stroke_round_rect(rt, hk_link_r, 15.0 * sc, p.border, 1.0);
+    }
+    draw_button_with_radius(
         &s.d2d,
         rt,
         &p,
         hk_link_r,
         "快捷键设置",
         Some(VecIcon::Settings),
-        BtnKind::Default,
-        s.hovered == Some(HitId::OpenHotkeySettings),
+        BtnKind::Ghost,
+        hk_hov,
         sc,
+        15.0 * sc,
     );
     s.hits.push((HitId::OpenHotkeySettings, hk_link_r));
 
-    let gap = 16.0 * sc;
+    let gap = 14.0 * sc;
     let card_w = (inner_w - gap) * 0.5;
-    let card_h = 128.0 * sc;
-    let y0 = 90.0 * sc;
+    let card_h = 118.0 * sc;
+    let y0 = 96.0 * sc;
 
     let cards = [
         (
@@ -826,21 +883,25 @@ fn paint_home(
         let ry = y0 + row as f32 * (card_h + gap);
         let r = FRect::new(rx, ry, card_w, card_h);
         let hov = s.hovered == Some(id);
-        fill_round_rect(rt, r, p.radius_lg * sc, p.bg_container);
-        stroke_round_rect(
+        draw_soft_card(
             rt,
             r,
             p.radius_lg * sc,
-            if hov { p.primary } else { p.border_secondary },
-            if hov { 1.4 } else { 1.0 },
+            p.bg_container,
+            if hov { p.primary_border } else { p.border_secondary },
+            p.shadow,
+            p.is_dark,
         );
+        if hov {
+            stroke_round_rect(rt, r, p.radius_lg * sc, p.primary.with_alpha(170), 1.3);
+        }
 
-        // Icon badge
-        let badge = FRect::new(rx + 18.0 * sc, ry + 18.0 * sc, 40.0 * sc, 40.0 * sc);
+        // Rounded icon badge
+        let badge = FRect::new(rx + 18.0 * sc, ry + 16.0 * sc, 38.0 * sc, 38.0 * sc);
         fill_round_rect(rt, badge, p.radius * sc, p.primary_bg);
         let _ = draw_vec_icon(rt, ic, badge.inset(9.0 * sc).to_d2d(), p.primary, 1.7 * sc);
 
-        // Hotkey pill
+        // Clean borderless monospace hotkey chip
         let hk_disp = if hk.trim().is_empty() {
             "未设置"
         } else {
@@ -848,22 +909,20 @@ fn paint_home(
         };
         let hw = (s
             .d2d
-            .measure_text_width(hk_disp, 11.0 * sc, FontWeight::Medium)
+            .measure_mono_text_width(hk_disp, 11.0 * sc, FontWeight::Medium)
             + 16.0 * sc)
-            .max(58.0 * sc);
-        let hr = FRect::new(rx + card_w - hw - 16.0 * sc, ry + 24.0 * sc, hw, 24.0 * sc);
-        fill_round_rect(rt, hr, 5.0 * sc, p.bg_layout);
-        stroke_round_rect(rt, hr, 5.0 * sc, p.border, 1.0);
-        draw_text(
+            .max(54.0 * sc);
+        let hr = FRect::new(rx + card_w - hw - 16.0 * sc, ry + 22.0 * sc, hw, 23.0 * sc);
+        fill_round_rect(rt, hr, 6.0 * sc, p.bg_hover);
+        draw_mono_text(
             &s.d2d,
             rt,
             hk_disp,
             hr,
             11.0 * sc,
             FontWeight::Medium,
-            p.text_secondary,
+            p.text_muted,
             Align::Center,
-            false,
         );
 
         draw_text(
@@ -872,11 +931,11 @@ fn paint_home(
             title,
             FRect::new(
                 rx + 18.0 * sc,
-                ry + 68.0 * sc,
+                ry + 64.0 * sc,
                 card_w - 36.0 * sc,
-                22.0 * sc,
+                21.0 * sc,
             ),
-            15.0 * sc,
+            14.5 * sc,
             FontWeight::SemiBold,
             p.text,
             Align::Left,
@@ -888,45 +947,55 @@ fn paint_home(
             desc,
             FRect::new(
                 rx + 18.0 * sc,
-                ry + 92.0 * sc,
+                ry + 87.0 * sc,
                 card_w - 36.0 * sc,
-                30.0 * sc,
+                24.0 * sc,
             ),
             11.5 * sc,
             FontWeight::Normal,
             p.text_muted,
             Align::Left,
-            true,
+            false,
         );
 
         s.hits.push((id, r));
     }
 
-    // Full-width screen recording entry
-    let rec_y = y0 + 2.0 * (card_h + gap) + 4.0 * sc;
-    let rec_h = 72.0 * sc;
+    // Full-width screen recording card (Style A: soft rose icon badge + pill primary CTA)
+    let rec_y = y0 + 2.0 * (card_h + gap) + 2.0 * sc;
+    let rec_h = 68.0 * sc;
     let rec_r = FRect::new(cx + pad, rec_y, inner_w, rec_h);
     let rec_hov = s.hovered == Some(HitId::CardRecord);
-    fill_round_rect(rt, rec_r, p.radius_lg * sc, p.bg_container);
-    stroke_round_rect(
+    draw_soft_card(
         rt,
         rec_r,
         p.radius_lg * sc,
-        if rec_hov { p.primary } else { p.primary_border },
-        if rec_hov { 1.4 } else { 1.0 },
+        p.bg_container,
+        if rec_hov {
+            p.primary.with_alpha(170)
+        } else {
+            p.border_secondary
+        },
+        p.shadow,
+        p.is_dark,
     );
     let rec_badge = FRect::new(
         rec_r.x + 18.0 * sc,
-        rec_r.y + 16.0 * sc,
-        40.0 * sc,
-        40.0 * sc,
+        rec_r.y + (rec_h - 38.0 * sc) * 0.5,
+        38.0 * sc,
+        38.0 * sc,
     );
-    fill_round_rect(rt, rec_badge, p.radius * sc, p.primary_bg);
+    fill_round_rect(
+        rt,
+        rec_badge,
+        p.radius * sc,
+        Rgba::rgba(239, 68, 68, if p.is_dark { 38 } else { 26 }),
+    );
     let _ = draw_vec_icon(
         rt,
         VecIcon::Record,
         rec_badge.inset(9.0 * sc).to_d2d(),
-        p.primary,
+        p.error,
         1.7 * sc,
     );
     draw_text(
@@ -934,12 +1003,12 @@ fn paint_home(
         rt,
         "屏幕录制",
         FRect::new(
-            rec_r.x + 70.0 * sc,
-            rec_r.y + 12.0 * sc,
+            rec_r.x + 68.0 * sc,
+            rec_r.y + 13.0 * sc,
             220.0 * sc,
-            22.0 * sc,
+            21.0 * sc,
         ),
-        15.0 * sc,
+        14.5 * sc,
         FontWeight::SemiBold,
         p.text,
         Align::Left,
@@ -948,12 +1017,12 @@ fn paint_home(
     draw_text(
         &s.d2d,
         rt,
-        "框选区域或窗口，录制 MP4 视频并包含鼠标指针",
+        "原生 H.264 MP4 · 30 FPS · 包含鼠标指针",
         FRect::new(
-            rec_r.x + 70.0 * sc,
-            rec_r.y + 37.0 * sc,
-            (inner_w - 330.0 * sc).max(180.0 * sc),
-            20.0 * sc,
+            rec_r.x + 68.0 * sc,
+            rec_r.y + 36.0 * sc,
+            (inner_w - 310.0 * sc).max(170.0 * sc),
+            19.0 * sc,
         ),
         11.5 * sc,
         FontWeight::Normal,
@@ -969,35 +1038,33 @@ fn paint_home(
     };
     let rec_hw = (s
         .d2d
-        .measure_text_width(rec_hk_disp, 11.0 * sc, FontWeight::Medium)
+        .measure_mono_text_width(rec_hk_disp, 11.0 * sc, FontWeight::Medium)
         + 16.0 * sc)
-        .max(64.0 * sc);
+        .max(60.0 * sc);
     let rec_hr = FRect::new(
-        rec_r.x + rec_r.w - 132.0 * sc - rec_hw - 14.0 * sc,
-        rec_r.y + (rec_h - 24.0 * sc) * 0.5,
+        rec_r.x + rec_r.w - 124.0 * sc - rec_hw - 12.0 * sc,
+        rec_r.y + (rec_h - 23.0 * sc) * 0.5,
         rec_hw,
-        24.0 * sc,
+        23.0 * sc,
     );
-    fill_round_rect(rt, rec_hr, 5.0 * sc, p.bg_layout);
-    stroke_round_rect(rt, rec_hr, 5.0 * sc, p.border, 1.0);
-    draw_text(
+    fill_round_rect(rt, rec_hr, 6.0 * sc, p.bg_hover);
+    draw_mono_text(
         &s.d2d,
         rt,
         rec_hk_disp,
         rec_hr,
         11.0 * sc,
         FontWeight::Medium,
-        p.text_secondary,
+        p.text_muted,
         Align::Center,
-        false,
     );
     let rec_btn = FRect::new(
-        rec_r.x + rec_r.w - 124.0 * sc,
-        rec_r.y + (rec_h - 36.0 * sc) * 0.5,
-        108.0 * sc,
-        36.0 * sc,
+        rec_r.x + rec_r.w - 118.0 * sc,
+        rec_r.y + (rec_h - 34.0 * sc) * 0.5,
+        102.0 * sc,
+        34.0 * sc,
     );
-    draw_button(
+    draw_button_with_radius(
         &s.d2d,
         rt,
         &p,
@@ -1007,19 +1074,46 @@ fn paint_home(
         BtnKind::Primary,
         rec_hov,
         sc,
+        17.0 * sc,
     );
     s.hits.push((HitId::CardRecord, rec_r));
 
-    // Quick standalone translate bar
+    // Quick standalone translate card
     let ty = rec_y + rec_h + 12.0 * sc;
-    let bar = FRect::new(cx + pad, ty, inner_w, 64.0 * sc);
-    fill_round_rect(rt, bar, p.radius_lg * sc, p.bg_container);
-    stroke_round_rect(rt, bar, p.radius_lg * sc, p.border_secondary, 1.0);
+    let bar = FRect::new(cx + pad, ty, inner_w, 60.0 * sc);
+    let tr_hov = s.hovered == Some(HitId::OpenTranslateWin);
+    draw_soft_card(
+        rt,
+        bar,
+        p.radius_lg * sc,
+        p.bg_container,
+        if tr_hov {
+            p.primary_border
+        } else {
+            p.border_secondary
+        },
+        p.shadow,
+        p.is_dark,
+    );
+    let tr_badge = FRect::new(
+        bar.x + 18.0 * sc,
+        bar.y + (bar.h - 34.0 * sc) * 0.5,
+        34.0 * sc,
+        34.0 * sc,
+    );
+    fill_round_rect(rt, tr_badge, 9.0 * sc, p.primary_bg);
+    let _ = draw_vec_icon(
+        rt,
+        VecIcon::Translate,
+        tr_badge.inset(8.0 * sc).to_d2d(),
+        p.primary,
+        1.6 * sc,
+    );
     draw_text(
         &s.d2d,
         rt,
         "文本翻译",
-        FRect::new(bar.x + 18.0 * sc, bar.y + 12.0 * sc, 200.0 * sc, 20.0 * sc),
+        FRect::new(bar.x + 64.0 * sc, bar.y + 11.0 * sc, 200.0 * sc, 20.0 * sc),
         13.5 * sc,
         FontWeight::SemiBold,
         p.text,
@@ -1030,7 +1124,7 @@ fn paint_home(
         &s.d2d,
         rt,
         s.cfg.translate_engine.display_name(),
-        FRect::new(bar.x + 18.0 * sc, bar.y + 34.0 * sc, 260.0 * sc, 18.0 * sc),
+        FRect::new(bar.x + 64.0 * sc, bar.y + 32.0 * sc, 250.0 * sc, 18.0 * sc),
         11.5 * sc,
         FontWeight::Normal,
         p.text_muted,
@@ -1044,44 +1138,43 @@ fn paint_home(
     };
     let thw = (s
         .d2d
-        .measure_text_width(tr_hk, 11.0 * sc, FontWeight::Medium)
+        .measure_mono_text_width(tr_hk, 11.0 * sc, FontWeight::Medium)
         + 16.0 * sc)
-        .max(58.0 * sc);
+        .max(54.0 * sc);
     let thr = FRect::new(
-        bar.x + bar.w - 116.0 * sc - thw - 12.0 * sc,
-        bar.y + 20.0 * sc,
+        bar.x + bar.w - 118.0 * sc - thw - 12.0 * sc,
+        bar.y + (bar.h - 23.0 * sc) * 0.5,
         thw,
-        24.0 * sc,
+        23.0 * sc,
     );
-    fill_round_rect(rt, thr, 5.0 * sc, p.bg_layout);
-    stroke_round_rect(rt, thr, 5.0 * sc, p.border, 1.0);
-    draw_text(
+    fill_round_rect(rt, thr, 6.0 * sc, p.bg_hover);
+    draw_mono_text(
         &s.d2d,
         rt,
         tr_hk,
         thr,
         11.0 * sc,
         FontWeight::Medium,
-        p.text_secondary,
+        p.text_muted,
         Align::Center,
-        false,
     );
     let open_r = FRect::new(
-        bar.x + bar.w - 116.0 * sc,
-        bar.y + 16.0 * sc,
+        bar.x + bar.w - 114.0 * sc,
+        bar.y + (bar.h - 32.0 * sc) * 0.5,
         98.0 * sc,
         32.0 * sc,
     );
-    draw_button(
+    draw_button_with_radius(
         &s.d2d,
         rt,
         &p,
         open_r,
         "打开翻译",
         Some(VecIcon::Translate),
-        BtnKind::Primary,
-        s.hovered == Some(HitId::OpenTranslateWin),
+        BtnKind::Default,
+        tr_hov,
         sc,
+        16.0 * sc,
     );
     s.hits.push((HitId::OpenTranslateWin, open_r));
 
@@ -1097,8 +1190,8 @@ fn paint_home(
         &s.d2d,
         rt,
         &status,
-        FRect::new(cx + pad, ch - 34.0 * sc, inner_w, 20.0 * sc),
-        11.5 * sc,
+        FRect::new(cx + pad, ch - 32.0 * sc, inner_w, 20.0 * sc),
+        11.0 * sc,
         FontWeight::Normal,
         p.text_muted,
         Align::Left,
@@ -2565,27 +2658,80 @@ extern "system" fn main_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: L
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
         }
+        WM_SETCURSOR => {
+            // Preserve native I-beam cursor inside child EDIT boxes and system cursors on resize borders.
+            if wparam.0 != hwnd.0 as usize || (lparam.0 & 0xFFFF) as u32 != HTCLIENT {
+                return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            }
+            let (sx, sy) = cursor_screen_pos();
+            let mut pt = POINT { x: sx, y: sy };
+            unsafe {
+                let _ = ScreenToClient(hwnd, &mut pt);
+            }
+            let on_hit = MAIN_WIN.with(|slot| {
+                let g = slot.borrow();
+                let Some(s) = g.as_ref() else {
+                    return false;
+                };
+                let cap_h = 34.0 * s.scale;
+                s.hits.iter().rev().any(|(id, r)| {
+                    let is_cap_btn = matches!(id, HitId::WinMin | HitId::WinMax | HitId::WinClose);
+                    if !is_cap_btn && s.page == Page::Settings && (pt.y as f32) < cap_h {
+                        return false;
+                    }
+                    r.contains(pt.x as f32, pt.y as f32)
+                })
+            });
+            set_system_cursor(if on_hit {
+                CursorKind::Hand
+            } else {
+                CursorKind::Arrow
+            });
+            LRESULT(1)
+        }
         WM_MOUSEMOVE => {
+            track_mouse_leave(hwnd);
             let x = (lparam.0 & 0xFFFF) as i16 as f32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+            let on_hit = MAIN_WIN.with(|slot| {
+                let mut guard = slot.borrow_mut();
+                let Some(s) = guard.as_mut() else {
+                    return false;
+                };
+                let cap_h = 34.0 * s.scale;
+                let mut hit = None;
+                // Reverse order so top-right caption buttons always take priority over scrolled content.
+                for (id, r) in s.hits.iter().rev() {
+                    let is_cap_btn =
+                        matches!(id, HitId::WinMin | HitId::WinMax | HitId::WinClose);
+                    if !is_cap_btn && s.page == Page::Settings && y < cap_h {
+                        continue;
+                    }
+                    if r.contains(x, y) {
+                        hit = Some(*id);
+                        break;
+                    }
+                }
+                if hit != s.hovered {
+                    s.hovered = hit;
+                    unsafe {
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                }
+                hit.is_some()
+            });
+            set_system_cursor(if on_hit {
+                CursorKind::Hand
+            } else {
+                CursorKind::Arrow
+            });
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE_MSG => {
             MAIN_WIN.with(|slot| {
                 if let Some(s) = slot.borrow_mut().as_mut() {
-                    let cap_h = 34.0 * s.scale;
-                    let mut hit = None;
-                    // Reverse order so top-right caption buttons always take priority over scrolled content.
-                    for (id, r) in s.hits.iter().rev() {
-                        let is_cap_btn =
-                            matches!(id, HitId::WinMin | HitId::WinMax | HitId::WinClose);
-                        if !is_cap_btn && s.page == Page::Settings && y < cap_h {
-                            continue;
-                        }
-                        if r.contains(x, y) {
-                            hit = Some(*id);
-                            break;
-                        }
-                    }
-                    if hit != s.hovered {
-                        s.hovered = hit;
+                    if s.hovered.is_some() {
+                        s.hovered = None;
                         unsafe {
                             let _ = InvalidateRect(Some(hwnd), None, false);
                         }

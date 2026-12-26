@@ -1,6 +1,6 @@
 [package]
 name = "liteshot"
-version = "0.1.7"
+version = "0.1.13"
 edition = "2021"
 description = "Lightweight Windows screenshot, scrolling capture, OCR, and translation tool written in pure Rust."
 license = "MIT"

@@ -67,6 +67,7 @@ pub enum VecIcon {
     ChevronDown,
     Rect,
     Circle,
+    Mosaic,
     Undo,
 }
 
@@ -106,6 +107,28 @@ pub fn draw_vec_icon(
         };
         rt.DrawRoundedRectangle(&rr, &base_brush, sw, None);
     };
+    let arc = |acx: f32, acy: f32, rad: f32, a_start: f32, a_end: f32, steps: usize| unsafe {
+        let step = (a_end - a_start) / steps as f32;
+        for i in 0..steps {
+            let a0 = a_start + i as f32 * step;
+            let a1 = a0 + step;
+            rt.DrawLine(
+                pt(acx + a0.cos() * rad, acy + a0.sin() * rad),
+                pt(acx + a1.cos() * rad, acy + a1.sin() * rad),
+                &base_brush,
+                sw,
+                None,
+            );
+        }
+    };
+    let join_dot = |x: f32, y: f32| unsafe {
+        let el = D2D1_ELLIPSE {
+            point: pt(x, y),
+            radiusX: sw * 0.5,
+            radiusY: sw * 0.5,
+        };
+        rt.FillEllipse(&el, &base_brush);
+    };
 
     unsafe {
         match icon {
@@ -143,31 +166,48 @@ pub fn draw_vec_icon(
                 line(12.4, 6.6, 10.0, 4.8);
             }
             VecIcon::Ocr => {
-                // Scan frame + horizontal text lines
-                line(3.2, 6.6, 3.2, 3.8);
-                line(3.2, 3.8, 6.2, 3.8);
-                line(13.8, 3.8, 16.8, 3.8);
-                line(16.8, 3.8, 16.8, 6.6);
-                line(16.8, 13.4, 16.8, 16.2);
-                line(16.8, 16.2, 13.8, 16.2);
-                line(6.2, 16.2, 3.2, 16.2);
-                line(3.2, 16.2, 3.2, 13.4);
-                line(6.2, 7.6, 13.8, 7.6);
-                line(6.2, 10.2, 13.8, 10.2);
-                line(6.2, 12.8, 10.8, 12.8);
+                // Four rounded scan-frame corners surrounding crisp "A"
+                let pi = std::f32::consts::PI;
+                line(3.2, 7.3, 3.2, 5.2);
+                arc(5.2, 5.2, 2.0, pi, 1.5 * pi, 5);
+                line(5.2, 3.2, 7.3, 3.2);
+
+                line(12.7, 3.2, 14.8, 3.2);
+                arc(14.8, 5.2, 2.0, 1.5 * pi, 2.0 * pi, 5);
+                line(16.8, 5.2, 16.8, 7.3);
+
+                line(16.8, 12.7, 16.8, 14.8);
+                arc(14.8, 14.8, 2.0, 0.0, 0.5 * pi, 5);
+                line(14.8, 16.8, 12.7, 16.8);
+
+                line(7.3, 16.8, 5.2, 16.8);
+                arc(5.2, 14.8, 2.0, 0.5 * pi, pi, 5);
+                line(3.2, 14.8, 3.2, 12.7);
+
+                line(10.0, 5.7, 6.9, 14.1);
+                line(10.0, 5.7, 13.1, 14.1);
+                join_dot(10.0, 5.7);
+                line(7.9, 11.7, 12.1, 11.7);
             }
             VecIcon::Translate => {
-                // A <-> 文 minimal geometric glyph
-                line(3.5, 13.0, 6.4, 5.2);
-                line(6.4, 5.2, 9.2, 13.0);
-                line(4.5, 10.6, 8.2, 10.6);
-                line(11.4, 6.2, 16.8, 6.2);
-                line(14.1, 4.4, 14.1, 6.2);
-                line(12.2, 6.2, 15.8, 13.6);
-                line(16.0, 6.2, 12.0, 13.6);
-                line(8.2, 15.5, 14.5, 15.5);
-                line(12.8, 13.8, 14.8, 15.5);
-                line(12.8, 17.2, 14.8, 15.5);
+                // Classic "中" (top-left) & "A" (bottom-right) paired with opposite corner hooks
+                let pi = std::f32::consts::PI;
+                // "中"
+                rrect(3.0, 4.6, 9.2, 8.9, 0.6);
+                line(6.1, 2.3, 6.1, 11.4);
+                // Top-right corner bracket
+                line(12.0, 3.5, 14.9, 3.5);
+                arc(14.9, 5.1, 1.6, 1.5 * pi, 2.0 * pi, 5);
+                line(16.5, 5.1, 16.5, 7.6);
+                // Bottom-left corner bracket
+                line(3.5, 12.5, 3.5, 14.9);
+                arc(5.1, 14.9, 1.6, 0.5 * pi, pi, 5);
+                line(5.1, 16.5, 8.0, 16.5);
+                // "A"
+                line(13.9, 9.7, 11.0, 17.6);
+                line(13.9, 9.7, 16.8, 17.6);
+                join_dot(13.9, 9.7);
+                line(12.0, 15.2, 15.8, 15.2);
             }
             VecIcon::Copy => {
                 rrect(7.2, 7.0, 16.0, 16.2, 1.8);
@@ -188,8 +228,9 @@ pub fn draw_vec_icon(
                 line(14.8, 5.2, 5.2, 14.8);
             }
             VecIcon::Check => {
-                line(4.2, 10.4, 8.2, 14.4);
-                line(8.2, 14.4, 15.8, 5.8);
+                line(3.8, 10.3, 8.0, 14.6);
+                line(8.0, 14.6, 16.2, 5.5);
+                join_dot(8.0, 14.6);
             }
             VecIcon::Pause => {
                 line(7.2, 4.8, 7.2, 15.2);
@@ -350,6 +391,23 @@ pub fn draw_vec_icon(
                     radiusY: 6.4 * u,
                 };
                 rt.DrawEllipse(&el, &base_brush, sw, None);
+            }
+            VecIcon::Mosaic => {
+                // Crisp 3x3 pixelated mosaic grid inside rounded border
+                rrect(3.4, 3.4, 16.6, 16.6, 1.8);
+                let origin = 4.6f32;
+                let cell = 3.6f32;
+                for (gx, gy) in [(0, 0), (2, 0), (1, 1), (0, 2), (2, 2)] {
+                    let x0 = origin + gx as f32 * cell;
+                    let y0 = origin + gy as f32 * cell;
+                    let cr = D2D_RECT_F {
+                        left: cx + (x0 - 10.0) * u,
+                        top: cy + (y0 - 10.0) * u,
+                        right: cx + (x0 + cell - 10.0) * u,
+                        bottom: cy + (y0 + cell - 10.0) * u,
+                    };
+                    rt.FillRectangle(&cr, &base_brush);
+                }
             }
             VecIcon::Undo => {
                 // Clean curved-back undo arrow

@@ -1,4 +1,5 @@
 use crate::config::AppConfig;
+use crate::cursor::{set_system_cursor, track_mouse_leave, CursorKind, WM_MOUSELEAVE_MSG};
 use crate::d2d::{
     draw_button, draw_text, fill_circle, fill_rect, stroke_round_rect, Align, BtnKind, D2dCtx,
     FRect, FontWeight,
@@ -8,7 +9,7 @@ use crate::icon::VecIcon;
 use crate::image_buf::{virtual_screen_rect, ScreenRect};
 use crate::theme::Palette;
 use crate::win_util::{
-    dpi_scale_for_window, enable_rounded_corners, exclude_from_capture,
+    cursor_screen_pos, dpi_scale_for_window, enable_rounded_corners, exclude_from_capture,
     register_window_class_default, wide_null,
 };
 use crate::{log_info, log_warn};
@@ -19,11 +20,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EndPaint,
-    GetDC, InvalidateRect, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-    DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, PAINTSTRUCT, SRCCOPY,
+    GetDC, InvalidateRect, ReleaseDC, ScreenToClient, SelectObject, BITMAPINFO, BITMAPINFOHEADER,
+    BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, PAINTSTRUCT, SRCCOPY,
 };
 use windows::Win32::Media::MediaFoundation::{
     eAVEncH264VProfile_Main, IMFAttributes, IMFByteStream, IMFMediaBuffer, IMFSample,
@@ -36,10 +37,11 @@ use windows::Win32::Media::MediaFoundation::{
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, DrawIconEx, GetCursorInfo, KillTimer, SetTimer, SetWindowPos,
-    ShowWindow, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, HWND_TOPMOST, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_PAINT, WM_SIZE, WM_TIMER, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DrawIconEx, GetCursorInfo, KillTimer,
+    SetTimer, SetWindowPos, ShowWindow, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, HTCLIENT,
+    HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, WM_DESTROY, WM_ERASEBKGND,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SIZE, WM_TIMER, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const RECORD_FPS: u32 = 30;
@@ -610,13 +612,58 @@ extern "system" fn rec_bar_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_SETCURSOR => {
+            if (lparam.0 & 0xFFFF) as u32 == HTCLIENT {
+                let (sx, sy) = cursor_screen_pos();
+                let mut pt = POINT { x: sx, y: sy };
+                unsafe {
+                    let _ = ScreenToClient(hwnd, &mut pt);
+                }
+                let on_btn = REC_BAR.with(|slot| {
+                    slot.borrow()
+                        .as_ref()
+                        .map(|state| rec_bar_button_at(state, pt.x as f32, pt.y as f32).is_some())
+                        .unwrap_or(false)
+                });
+                set_system_cursor(if on_btn {
+                    CursorKind::Hand
+                } else {
+                    CursorKind::Arrow
+                });
+                LRESULT(1)
+            } else {
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+            }
+        }
         WM_MOUSEMOVE => {
+            track_mouse_leave(hwnd);
             let (x, y) = lparam_xy(lparam);
+            let on_btn = REC_BAR.with(|slot| {
+                let mut guard = slot.borrow_mut();
+                let Some(state) = guard.as_mut() else {
+                    return false;
+                };
+                let hovered = rec_bar_button_at(state, x as f32, y as f32);
+                if state.hovered != hovered {
+                    state.hovered = hovered;
+                    unsafe {
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                }
+                hovered.is_some()
+            });
+            set_system_cursor(if on_btn {
+                CursorKind::Hand
+            } else {
+                CursorKind::Arrow
+            });
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE_MSG => {
             REC_BAR.with(|slot| {
                 if let Some(state) = slot.borrow_mut().as_mut() {
-                    let hovered = rec_bar_button_at(state, x as f32, y as f32);
-                    if state.hovered != hovered {
-                        state.hovered = hovered;
+                    if state.hovered.is_some() {
+                        state.hovered = None;
                         unsafe {
                             let _ = InvalidateRect(Some(hwnd), None, false);
                         }
